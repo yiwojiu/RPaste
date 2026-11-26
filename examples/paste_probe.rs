@@ -157,6 +157,11 @@ fn main() {
         // 复刻产品链路，但塞完焦点后不改键、只每 4ms 采样 `hwndFocus`，
         // 看目标程序多久把它改回去。用来判断"塞了却粘不上"是不是被覆盖。
         "focuswatch" => flow_focus_watch(hwnd),
+        // 不调 SetFocus，直接向渲染子窗口 PostMessage(WM_SETFOCUS)。
+        // 用来判定「SetFocus 跨线程失效时」还有没有第二条路可走。
+        "postfocus" => flow_post_focus(hwnd, true),
+        // 对照：完全同样的时序，但不投递任何焦点消息。
+        "noopfocus" => flow_post_focus(hwnd, false),
         // 真实双击：点输入框 → 热键唤出 → 用鼠标双击面板里的列表条目。
         // 参数是相对面板窗口的比例 `dbclick:<xf>,<yf>`，默认 0.5,0.2。
         m if m.starts_with("dbclick") => {
@@ -810,6 +815,54 @@ fn flow_killfocus(target: HWND) {
 ///
 /// 要回答的问题：`SetFocus(渲染子窗口)` 之后目标程序会不会立刻把焦点改回
 /// 顶层窗口？如果会，"塞完就发键"这条路本身就不成立。
+/// 绕过 `SetFocus`，直接向渲染子窗口投递 `WM_SETFOCUS`（0x0007）。
+///
+/// `SetFocus` 跨线程要靠 `AttachThreadInput`，现场反馈这条链在某些环境里
+/// 直接失效（塞三次都还在顶层窗口）。`PostMessage` 走的是消息队列，不依赖
+/// 线程附加，渲染线程自己收到后会在自己的线程里 `SetFocus` 到内部控件。
+fn flow_post_focus(target: HWND, send: bool) {
+    click_input(target, 0.88);
+    dump_focus("唤出前", target);
+
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+    unsafe { ShowWindow(main, SW_SHOW) };
+    focus_to(main);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    dump_focus("面板唤出", target);
+
+    focus_to(target);
+    unsafe { ShowWindow(main, SW_HIDE) };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    while std::time::Instant::now() < deadline {
+        if unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let rw = child_matching(target, "Chrome_RenderWidgetHostHWND");
+    println!("渲染子窗口 {rw:?}");
+    if rw.is_null() {
+        println!("没有渲染子窗口，放弃");
+        return;
+    }
+    let sent = if send {
+        unsafe { PostMessageW(rw, 0x0007, 0, 0) }
+    } else {
+        println!("对照：不投递任何焦点消息");
+        0
+    };
+    println!("PostMessage WM_SETFOCUS 返回 {sent}");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    dump_focus("投递后", target);
+    paste_burst();
+}
+
 fn flow_focus_watch(target: HWND) {
     click_input(target, 0.88);
     dump_focus("唤出前", target);
