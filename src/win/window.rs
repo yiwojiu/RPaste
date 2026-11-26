@@ -52,6 +52,12 @@ const FOCUS_SETTLE_SELF: Duration = Duration::from_millis(120);
 /// 白等——实测钉钉根本不会还（等 1.5s 也不还），多等只会让双击显得更钝。
 const FOCUS_SELF_RETURN: Duration = Duration::from_millis(60);
 
+/// 发键前发现焦点被挪走、重塞之后的等待。
+///
+/// 重塞只是把 `WM_SETFOCUS` 送进目标线程，渲染器要再花一点时间才把页面焦点
+/// 挂回输入框；这里给 40ms，实测 35ms 就够。
+const FOCUS_RESEND_SETTLE: Duration = Duration::from_millis(40);
+
 /// 唤出前的前台窗口。双击粘贴时要还给它。
 static PREV_FOREGROUND: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
 
@@ -429,8 +435,7 @@ pub fn paste_to_previous() -> bool {
     // 恢复，等到了也是白等。必须主动塞一次，让它收到那条消息。
     let render = render_child(target);
     let focused = if let Some(render) = render {
-        force_render_focus(target, render);
-        true
+        force_render_focus(target, render)
     } else if has_want {
         wait_focus_hwnd(target, want, FOCUS_SELF_RETURN) || restore_focus(target, want)
     } else if self_focus {
@@ -448,6 +453,24 @@ pub fn paste_to_previous() -> bool {
     } else {
         FOCUS_SETTLE
     });
+
+    // 这一段是给双击路径兜底的：面板在我们窗口上，双击的鼠标抬起之后面板
+    // 已经消失，鼠标下面露出来的目标窗口会吃到一次点击——Chromium 收到点击
+    // 会把 `hwndFocus` 挪回顶层窗口，页面里的输入框随之失焦。等 settle 结束
+    // 再看一眼，被挪走就重新塞回去，塞完立刻发键，中间不再留空档。
+    if let Some(render) = render {
+        let cur = focused_window(target);
+        if cur != render {
+            crate::log_info!(
+                "settle 期间焦点被挪到 {}，重新塞回渲染子窗口",
+                describe(cur)
+            );
+            force_render_focus(target, render);
+            // 重塞之后要给渲染器一点时间处理这条 WM_SETFOCUS，否则按键会
+            // 赶在它前面，等于白发。实测 35~80ms 足够。
+            std::thread::sleep(FOCUS_RESEND_SETTLE);
+        }
+    }
 
     // 焦点不对就别乱发按键，否则会打到别的窗口上
     let now = unsafe { GetForegroundWindow() };
@@ -562,24 +585,39 @@ fn focused_window(target: HWND) -> HWND {
 ///
 /// 这一步是给「自己不恢复焦点」的程序兜底的：对正常程序焦点早就回来了，
 /// 根本走不到这里。
-/// 无条件把焦点塞进渲染子窗口，只塞一次、不复查。
+/// 无条件把焦点塞进渲染子窗口，最多试几次、不复查终态。
 ///
 /// Chromium 收到这条 `WM_SETFOCUS` 才会去恢复页面里的聚焦元素；之后它可能
-/// 马上把 `hwndFocus` 改回别的值，但插入符已经恢复了——所以这里**不能复查**，
-/// 复查会把它误判成失败，然后走一堆重试反而打乱节奏。探针实测：复查版失败，
-/// 单次塞入再等 80ms 发键成功。
-fn force_render_focus(target: HWND, render: HWND) {
+/// 马上把 `hwndFocus` 改回别的值，但插入符已经恢复了——所以这里不做"最终
+/// 必须是它"的判定，只保证消息送到了。
+fn force_render_focus(target: HWND, render: HWND) -> bool {
     let tid = unsafe { GetWindowThreadProcessId(target, ptr::null_mut()) };
     if tid == 0 {
-        return;
+        return false;
     }
     unsafe {
         let my = GetCurrentThreadId();
         let attached = tid != my && AttachThreadInput(my, tid, 1) != 0;
-        SetFocus(render);
+        let mut ok = false;
+        for _ in 0..3 {
+            SetFocus(render);
+            if focused_window(target) == render {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(6));
+        }
         if attached {
             AttachThreadInput(my, tid, 0);
         }
+        if !ok {
+            crate::log_warn!(
+                "塞焦点未生效，当前焦点是 {}（目标 {}）",
+                describe(focused_window(target)),
+                describe(render)
+            );
+        }
+        ok
     }
 }
 
