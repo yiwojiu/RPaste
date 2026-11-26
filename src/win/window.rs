@@ -39,6 +39,14 @@ const FOCUS_TIMEOUT: Duration = Duration::from_millis(1200);
 /// 焦点出现后再等一小会儿：它先落到顶层窗口，再交给输入框子窗口。
 const FOCUS_SETTLE: Duration = Duration::from_millis(80);
 
+/// 目标窗口**自己**就是按键接收者时，额外的落定时间。
+///
+/// Chromium / Electron 系（Chrome、VS Code、WorkBuddy、飞书…）没有原生的
+/// 输入框子窗口，`hwndFocus` 永远等于顶层窗口——Windows 层面「焦点早就回来了」，
+/// 但页面里的 focused element 要靠渲染器自己恢复，比原生控件慢一截。
+/// 实测：150ms 时发键仍会被丢弃，200ms 连续多次都能贴上。
+const FOCUS_SETTLE_SELF: Duration = Duration::from_millis(200);
+
 /// 给了「原来那个控件」时，先等它自己回来这么久；等不到就自己塞回去。
 ///
 /// 正常程序 10~20ms 就把焦点还回原控件，60ms 已经给了三次轮询余量；再长就是
@@ -411,16 +419,31 @@ pub fn paste_to_previous() -> bool {
     // 控件级焦点（`PREV_FOCUS`），这里等不到就自己塞回去。
     let focus_started = std::time::Instant::now();
     let want = PREV_FOCUS.load(Ordering::Relaxed);
+    // 「目标窗口自己就是按键接收者」：Chromium / Electron 系。它们的输入框
+    // 不在原生窗口树里，`hwndFocus` 记到的就是顶层窗口本身。这类程序既享受
+    // 不到子控件那次 `SetFocus`，又恢复得比原生控件慢，得单独走一条路。
+    let self_focus = want == target;
     let has_want = !want.is_null() && want != target && unsafe { IsChild(target, want) } != 0;
     let focused = if has_want {
         wait_focus_hwnd(target, want, FOCUS_SELF_RETURN) || restore_focus(target, want)
+    } else if self_focus {
+        // 等它把焦点还给顶层窗口；等不到就塞一次。对 Chromium 来说
+        // `SetFocus(顶层)` 会再触发一次 `WM_SETFOCUS`，正是它恢复页面焦点
+        // （也就是插入符）需要的那次唤醒。
+        wait_input_focus(target, FOCUS_SELF_RETURN) || restore_focus(target, target)
     } else {
         wait_input_focus(target, FOCUS_TIMEOUT)
     };
     let focus_ms = focus_started.elapsed().as_millis();
 
     // 焦点先给顶层窗口、再给输入框子窗口，多留一点让它落定。
-    std::thread::sleep(FOCUS_SETTLE);
+    // 自己就是按键接收者的程序（Chromium 系）要多等：`hwndFocus` 早就回来了，
+    // 但页面级插入符要等渲染器恢复，这时发键会被它当成「无焦点时的按键」丢掉。
+    std::thread::sleep(if self_focus {
+        FOCUS_SETTLE_SELF
+    } else {
+        FOCUS_SETTLE
+    });
 
     // 焦点不对就别乱发按键，否则会打到别的窗口上
     let now = unsafe { GetForegroundWindow() };
@@ -448,7 +471,13 @@ pub fn paste_to_previous() -> bool {
         "粘贴 Ctrl+V → {}（{}ms，焦点 {focus_ms}ms{}，投递={ok}）",
         describe(target),
         started.elapsed().as_millis(),
-        if has_want { "·控件级" } else { "" }
+        if has_want {
+            "·控件级"
+        } else if self_focus {
+            "·顶层"
+        } else {
+            ""
+        }
     );
     ok
 }
