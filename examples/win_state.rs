@@ -24,6 +24,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const LISTENER_TITLE: &str = "RPasteClipboardListener";
 /// 托盘回调消息，`WM_APP + 1`（见 `src/win/tray.rs`）。
 const TRAY_MSG: u32 = 0x8000 + 1;
+/// `WM_HOTKEY`：系统在热键被按下时发给注册窗口的消息。
+const WM_HOTKEY: u32 = 0x0312;
+/// `hotkey::ID`（`'R'`）。
+const HOTKEY_ID: i32 = 0x52;
 /// 托盘菜单里「设置…」是第几项（从 1 数，分隔线由菜单自己跳过）。
 const SETTINGS_ITEM: usize = 2;
 /// 「关于 …」是第几项。macOS 之外没人约定关于放哪，这里跟着菜单顺序走。
@@ -129,6 +133,23 @@ fn main() {
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(400));
+        return;
+    }
+
+    // `win_state hotkey`：直接给 listener 投 `WM_HOTKEY`，等价于踩了一次全局
+    // 热键。`SendInput` 发 Ctrl+` 依赖热键注册是否成功、有没有被输入法抢走，
+    // 而这条路径只走 listener 里那个分支，再往下就是产品自己的代码。
+    if args.first().is_some_and(|a| a == "hotkey") {
+        let title: Vec<u16> = LISTENER_TITLE.encode_utf16().chain(Some(0)).collect();
+        let listener = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if listener.is_null() {
+            println!("找不到 listener 窗口（进程没在跑？）");
+            return;
+        }
+        unsafe {
+            PostMessageW(listener, WM_HOTKEY, HOTKEY_ID as usize, 0);
+        }
+        println!("已投递 WM_HOTKEY");
         return;
     }
 

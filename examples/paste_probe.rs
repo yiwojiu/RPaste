@@ -23,9 +23,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, FindWindowW, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetCursorPos, SetForegroundWindow, ShowWindow,
-    WM_KEYDOWN, WM_KEYUP, WM_PASTE,
+    GetGUIThreadInfo, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetCursorPos, SetForegroundWindow,
+    ShowWindow, WM_KEYDOWN, WM_KEYUP, WM_PASTE,
 };
 
 const MARK: &str = "RPTEST-1762";
@@ -103,13 +103,21 @@ fn main() {
         "matrix" => matrix(hwnd),
         // 先真点一下窗口下部的输入区拿到焦点，再跑 matrix
         "clickmatrix" => {
-            click_input(hwnd);
+            click_input(hwnd, 0.76);
             dump_focus("点击后", hwnd);
             matrix(hwnd);
         }
         // 只点一下输入区，把焦点交出去，别的都不做
         "click" => {
-            click_input(hwnd);
+            click_input(hwnd, 0.76);
+            dump_focus("点击后", hwnd);
+        }
+        // `click:0.72` —— 按窗口高度的比例点。各程序输入框的高度位置不一样，
+        // Electron 应用底部还有「附件 / 模型 / 发送」那一行，76% 常常落在按钮上，
+        // 正文区要往上一点。
+        m if m.starts_with("click:") => {
+            let frac = m[6..].parse::<f64>().unwrap_or(0.76);
+            click_input(hwnd, frac);
             dump_focus("点击后", hwnd);
         }
         // 完整复现 R-Paste 的粘贴顺序：自己的窗口先占前台 → 让位给目标 →
@@ -144,11 +152,25 @@ unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> i32 {
         return 1;
     }
     let class = String::from_utf16_lossy(&buf[..n as usize]);
-    if class.contains(&find.needle) {
-        find.found = hwnd;
-        return 0; // 找到就停
+    // `类名|标题子串` 形式：Electron 程序（WorkBuddy、VS Code、Chrome）全是
+    // `Chrome_WidgetWin_1`，只按类名找会命中别的窗口，必须再按标题收窄。
+    let (class_needle, title_needle) = match find.needle.split_once('|') {
+        Some((c, t)) => (c, Some(t)),
+        None => (find.needle.as_str(), None),
+    };
+    if !class.contains(class_needle) {
+        return 1;
     }
-    1
+    if let Some(t) = title_needle {
+        let mut tb = [0u16; 512];
+        let m = unsafe { GetWindowTextW(hwnd, tb.as_mut_ptr(), tb.len() as i32) };
+        let title = String::from_utf16_lossy(&tb[..m.max(0) as usize]);
+        if !title.contains(t) {
+            return 1;
+        }
+    }
+    find.found = hwnd;
+    0 // 找到就停
 }
 
 fn describe(hwnd: HWND) -> String {
@@ -158,7 +180,11 @@ fn describe(hwnd: HWND) -> String {
     unsafe {
         let mut buf = [0u16; 256];
         let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+        let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        let mut tb = [0u16; 512];
+        let m = GetWindowTextW(hwnd, tb.as_mut_ptr(), tb.len() as i32);
+        let title = String::from_utf16_lossy(&tb[..m.max(0) as usize]);
+        format!("[{class}] {title}")
     }
 }
 
@@ -229,7 +255,7 @@ fn post_keys(hwnd: HWND) {
 
 /// 真点一下窗口下部（输入区所在位置），把键盘焦点交给对方的输入框。
 /// 用相对坐标：输入框占窗口底部一大片，点 50% / 76% 处基本不会误碰到发送钮。
-fn click_input(hwnd: HWND) {
+fn click_input(hwnd: HWND, frac: f64) {
     let mut rect: RECT = unsafe { zeroed() };
     if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
         return;
@@ -237,7 +263,7 @@ fn click_input(hwnd: HWND) {
     let w = (rect.right - rect.left) as f64;
     let h = (rect.bottom - rect.top) as f64;
     let x = rect.left + (w * 0.50) as i32;
-    let y = rect.top + (h * 0.76) as i32;
+    let y = rect.top + (h * frac) as i32;
     println!(
         "窗口 rect=({},{} {}x{})",
         rect.left,
@@ -435,7 +461,7 @@ fn flow(target: HWND) {
 /// 复现真实流程，但先记录控件级焦点（输入框那个子窗口），事后再尝试恢复。
 /// 用来回答：面板让位之后，对方还认不认「原来那个控件」。
 fn flow_restore(target: HWND) {
-    click_input(target);
+    click_input(target, 0.76);
     let orig = focus_hwnd(target);
     dump_focus("唤出前", target);
     println!("唤出前控件焦点 {orig:?}");
