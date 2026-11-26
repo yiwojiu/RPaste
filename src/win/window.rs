@@ -9,24 +9,24 @@
 
 use std::mem::zeroed;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
-    SetFocus, VK_CONTROL, VK_V,
+    INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MapVirtualKeyW, SendInput, SetFocus, VK_CONTROL, VK_V, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, FindWindowW, GUITHREADINFO, GWL_EXSTYLE, GetClassNameW,
     GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsChild, IsIconic, IsWindowVisible,
-    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, WM_PAINT, WM_SETFOCUS, WS_EX_LAYERED,
+    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursorPos,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WM_PAINT, WM_SETFOCUS, WS_EX_LAYERED,
 };
 
 /// eframe 主窗口的标题，`main.rs` 里 `with_title` 设的就是它。
@@ -54,6 +54,24 @@ const FOCUS_SELF_RETURN: Duration = Duration::from_millis(60);
 
 /// 唤出前的前台窗口。双击粘贴时要还给它。
 static PREV_FOREGROUND: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// 唤出前的光标位置，打包成 `(x << 32) | y`，0 表示没记到。
+///
+/// 面板就出现在光标处，所以这个坐标同时是「用户最后一次点的地方」——绝大多数
+/// 情况下就是他要粘贴进去的那个输入框。跨线程设焦点做不到时（`AttachThreadInput`
+/// 失败），点一下这里是最可靠的让目标程序自己恢复插入符的办法。
+static PREV_CURSOR: AtomicI64 = AtomicI64::new(0);
+
+fn pack_point(p: POINT) -> i64 {
+    ((p.x as u32 as i64) << 32) | (p.y as u32 as i64)
+}
+
+fn unpack_point(v: i64) -> POINT {
+    POINT {
+        x: (v >> 32) as u32 as i32,
+        y: (v as u32) as i32,
+    }
+}
 
 /// 唤出前那个窗口里的**控件级**焦点（输入框那一类的子窗口）。
 ///
@@ -129,6 +147,8 @@ fn show_at_cursor_inner(remember_target: bool) {
             take_foreground(hwnd);
             return;
         }
+        // 记下来：跨线程设焦点失败时，要靠点这里把插入符找回来。
+        PREV_CURSOR.store(pack_point(pt), Ordering::Relaxed);
 
         let mut rect: RECT = zeroed();
         GetWindowRect(hwnd, &mut rect);
@@ -428,8 +448,15 @@ pub fn paste_to_previous() -> bool {
     // **不能靠等**：`hwndFocus` 早早就是它自己或渲染子窗口了，可插入符还没
     // 恢复，等到了也是白等。必须主动塞一次，让它收到那条消息。
     let render = render_child(target);
+    let mut clicked = false;
     let focused = if let Some(render) = render {
-        force_render_focus(target, render)
+        if force_render_focus(target, render) {
+            true
+        } else {
+            // 线程附加不上，SetFocus 这条路彻底不通，改用点击。
+            clicked = click_previous_spot(target);
+            clicked
+        }
     } else if has_want {
         wait_focus_hwnd(target, want, FOCUS_SELF_RETURN) || restore_focus(target, want)
     } else if self_focus {
@@ -453,16 +480,18 @@ pub fn paste_to_previous() -> bool {
     // 会把 `hwndFocus` 挪回顶层窗口，页面里的输入框随之失焦。等 settle 结束
     // 再看一眼，被挪走就重新送一次焦点，送完立刻发键。
     if let Some(render) = render {
-        let cur = focused_window(target);
-        if cur != render {
-            crate::log_info!(
-                "settle 期间焦点被挪到 {}，重新送往渲染子窗口",
-                describe(cur)
-            );
-            // 送完**不等**就发键：`WM_SETFOCUS` 和按键走同一条队列，渲染器会
-            // 先处理前者；中间多留时间反而给对方把它抢回去的机会（现场就是
-            // 这么丢的）。
-            force_render_focus(target, render);
+        if !clicked {
+            let cur = focused_window(target);
+            if cur != render {
+                crate::log_info!(
+                    "settle 期间焦点被挪到 {}，重新送往渲染子窗口",
+                    describe(cur)
+                );
+                // 送完**不等**就发键：`WM_SETFOCUS` 和按键走同一条队列，渲染器会
+                // 先处理前者；中间多留时间反而给对方把它抢回去的机会（现场就是
+                // 这么丢的）。
+                force_render_focus(target, render);
+            }
         }
     }
 
@@ -477,10 +506,10 @@ pub fn paste_to_previous() -> bool {
         return false;
     }
     if !focused {
-        // 没等到焦点也照发：有些程序本来就只在顶层窗口上处理按键，
+        // 焦点没恢复也照发：有些程序本来就只在顶层窗口上处理按键，
         // 与其直接放弃，不如试一次，失败了用户还能手动 Ctrl+V。
         crate::log_warn!(
-            "等待 {focus_ms}ms 仍未等到目标线程的输入焦点：{}",
+            "焦点未能恢复到 {}（{focus_ms}ms），仍照发按键",
             describe(target)
         );
     }
@@ -579,15 +608,11 @@ fn focused_window(target: HWND) -> HWND {
 ///
 /// 这一步是给「自己不恢复焦点」的程序兜底的：对正常程序焦点早就回来了，
 /// 根本走不到这里。
-/// 把焦点送进渲染子窗口。
+/// 把焦点送进渲染子窗口。返回**线程是否真的附加上了**。
 ///
-/// 两条腿一起走，因为现场反馈过 `SetFocus` 完全失效的情况（日志里连塞三次
-/// `hwndFocus` 都还在顶层窗口）——它跨线程要靠 `AttachThreadInput`，那条链路
-/// 未必成立。`PostMessage(WM_SETFOCUS)` 走消息队列、不需要线程附加，渲染线程
-/// 在自己的线程里处理它，会在内部把焦点挂回页面。
-///
-/// 两招都不以 `hwndFocus` 是否等于渲染子窗口来判定成败：实测 `hwndFocus` 停在
-/// 顶层窗口时页面照样能粘上，它反映不了 Blink 的插入符状态。
+/// 现场日志证明这条链会整条失效：`AttachThreadInput` 直接返回失败
+/// （日志里 `attach=false`），此时 `SetFocus` 必然无效——不是"塞进去又被抢走"，
+/// 是从来没进去。所以这里如实返回 `false`，由调用方改走点击兜底。
 fn force_render_focus(target: HWND, render: HWND) -> bool {
     let tid = unsafe { GetWindowThreadProcessId(target, ptr::null_mut()) };
     if tid == 0 {
@@ -596,20 +621,70 @@ fn force_render_focus(target: HWND, render: HWND) -> bool {
     unsafe {
         let my = GetCurrentThreadId();
         let attached = tid != my && AttachThreadInput(my, tid, 1) != 0;
-        SetFocus(render);
-        PostMessageW(render, WM_SETFOCUS, 0, 0);
         if attached {
+            SetFocus(render);
             AttachThreadInput(my, tid, 0);
+            return true;
         }
-        let cur = focused_window(target);
-        if cur != render {
-            crate::log_info!(
-                "SetFocus 未落到渲染子窗口（hwndFocus={}，attach={attached}），已补投 WM_SETFOCUS",
-                describe(cur)
-            );
-        }
-        true
+        // 附加不上也补一条 WM_SETFOCUS：走消息队列不需要附加，有时候能救。
+        PostMessageW(render, WM_SETFOCUS, 0, 0);
+        crate::log_info!(
+            "线程附加失败（tid={tid}，错误码 {}）",
+            GetLastError()
+        );
+        false
     }
+}
+
+/// 把光标移回唤出前的位置点一下，再移回原处。
+///
+/// 目标程序收到真实点击会自己走完「激活 → 聚焦点击处那个元素 → 恢复插入符」，
+/// 全程在它自己的线程里，不依赖任何跨线程焦点操作。`AttachThreadInput` 失败时
+/// 这是唯一可靠的办法（探针实测：点进输入框后注入字符能进，说明焦点确实到手）。
+fn click_previous_spot(target: HWND) -> bool {
+    let packed = PREV_CURSOR.load(Ordering::Relaxed);
+    if packed == 0 {
+        return false;
+    }
+    let spot = unpack_point(packed);
+
+    // 只在落点属于目标窗口时才点。托盘唤出时光标在任务栏上，那一击绝不能发出去
+    // ——点到别的程序是小事，点到任务栏会导致一堆意外。
+    let mut rect: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetWindowRect(target, &mut rect) } == 0 {
+        return false;
+    }
+    if spot.x < rect.left || spot.x >= rect.right || spot.y < rect.top || spot.y >= rect.bottom {
+        crate::log_warn!(
+            "唤出前的光标 ({}, {}) 不在目标窗口内，跳过点击兜底",
+            spot.x,
+            spot.y
+        );
+        return false;
+    }
+
+    let mut saved = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut saved) } == 0 {
+        return false;
+    }
+    crate::log_info!("改用点击恢复焦点：({}, {})", spot.x, spot.y);
+    unsafe {
+        SetCursorPos(spot.x, spot.y);
+        std::thread::sleep(Duration::from_millis(20));
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+    // 点击到插入符挂好之间要走一层进程内 IPC，留一点时间。
+    std::thread::sleep(Duration::from_millis(60));
+    unsafe {
+        SetCursorPos(saved.x, saved.y);
+    }
+    true
 }
 
 fn restore_focus(target: HWND, focus: HWND) -> bool {
