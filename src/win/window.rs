@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
@@ -22,11 +22,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, VK_CONTROL, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowW, GUITHREADINFO, GWL_EXSTYLE, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_TOP, IsChild, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    WM_PAINT, WS_EX_LAYERED,
+    BringWindowToTop, EnumChildWindows, FindWindowW, GUITHREADINFO, GWL_EXSTYLE, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsChild, IsIconic, IsWindowVisible,
+    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, WM_PAINT, WS_EX_LAYERED,
 };
 
 /// eframe 主窗口的标题，`main.rs` 里 `with_title` 设的就是它。
@@ -41,11 +41,10 @@ const FOCUS_SETTLE: Duration = Duration::from_millis(80);
 
 /// 目标窗口**自己**就是按键接收者时，额外的落定时间。
 ///
-/// Chromium / Electron 系（Chrome、VS Code、WorkBuddy、飞书…）没有原生的
-/// 输入框子窗口，`hwndFocus` 永远等于顶层窗口——Windows 层面「焦点早就回来了」，
-/// 但页面里的 focused element 要靠渲染器自己恢复，比原生控件慢一截。
-/// 实测：150ms 时发键仍会被丢弃，200ms 连续多次都能贴上。
-const FOCUS_SETTLE_SELF: Duration = Duration::from_millis(200);
+/// 这类程序（Chromium / Electron：Chrome、VS Code、飞书、WorkBuddy…）的
+/// 输入框不是原生子窗口，页面焦点要靠渲染子窗口收到 `WM_SETFOCUS` 才恢复，
+/// 比原生控件慢半拍。主动塞过焦点之后仍留一点余量给渲染器。
+const FOCUS_SETTLE_SELF: Duration = Duration::from_millis(120);
 
 /// 给了「原来那个控件」时，先等它自己回来这么久；等不到就自己塞回去。
 ///
@@ -427,10 +426,12 @@ pub fn paste_to_previous() -> bool {
     let focused = if has_want {
         wait_focus_hwnd(target, want, FOCUS_SELF_RETURN) || restore_focus(target, want)
     } else if self_focus {
-        // 等它把焦点还给顶层窗口；等不到就塞一次。对 Chromium 来说
-        // `SetFocus(顶层)` 会再触发一次 `WM_SETFOCUS`，正是它恢复页面焦点
-        // （也就是插入符）需要的那次唤醒。
-        wait_input_focus(target, FOCUS_SELF_RETURN) || restore_focus(target, target)
+        // 这类程序从不主动把焦点"还回来"：它的顶层窗口从失活到激活，系统级
+        // `hwndFocus` 一直是它自己，所以没有任何变化可等。真正要唤醒的是
+        // **渲染子窗口**（Chromium 的 `Chrome_RenderWidgetHostHWND`）——页面里的
+        // 聚焦元素（插入符）挂在它的 `WM_SETFOCUS` 上，只聚焦顶层窗口到不了那一层。
+        let render = render_child(target).unwrap_or(target);
+        wait_focus_hwnd(target, render, FOCUS_SELF_RETURN) || restore_focus(target, render)
     } else {
         wait_input_focus(target, FOCUS_TIMEOUT)
     };
@@ -480,6 +481,31 @@ pub fn paste_to_previous() -> bool {
         }
     );
     ok
+}
+
+/// 找目标窗口的**渲染子窗口**（Chromium / Electron 系）。
+///
+/// 这类程序的输入控件不在原生窗口树里，整页内容画在一个子窗口上，
+/// 类名固定是 `Chrome_RenderWidgetHostHWND`（Chromium 自己命名的，Electron
+/// 应用如 VS Code、飞书、WorkBuddy 全都一样）。把焦点交给它，Blink 才会走
+/// 一次 `SetFocused(true)`，恢复页面里的聚焦元素。
+fn render_child(target: HWND) -> Option<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> i32 {
+        let out = unsafe { &mut *(lp as *mut Option<HWND>) };
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).contains("RenderWidgetHost") {
+            *out = Some(hwnd);
+            return 0;
+        }
+        1
+    }
+
+    let mut found: Option<HWND> = None;
+    unsafe {
+        EnumChildWindows(target, Some(collect), &mut found as *mut Option<HWND> as LPARAM);
+    }
+    found
 }
 
 /// 等目标窗口所在线程拿到输入焦点（`hwndFocus` 非空）。
