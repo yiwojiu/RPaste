@@ -154,6 +154,21 @@ fn main() {
         // 让位后把焦点塞到 Chromium 的**渲染子窗口**（Chrome_RenderWidgetHostHWND），
         // 而不是顶层窗口。Blink 的焦点恢复挂在这个子窗口的 WM_SETFOCUS 上。
         "rwfocus" => flow_rw_focus(hwnd),
+        // 复刻产品链路，但塞完焦点后不改键、只每 4ms 采样 `hwndFocus`，
+        // 看目标程序多久把它改回去。用来判断"塞了却粘不上"是不是被覆盖。
+        "focuswatch" => flow_focus_watch(hwnd),
+        // 真实双击：点输入框 → 热键唤出 → 用鼠标双击面板里的列表条目。
+        // 参数是相对面板窗口的比例 `dbclick:<xf>,<yf>`，默认 0.5,0.2。
+        m if m.starts_with("dbclick") => {
+            let (xf, yf) = m
+                .split_once(':')
+                .and_then(|(_, v)| {
+                    let (a, b) = v.split_once(',')?;
+                    Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))
+                })
+                .unwrap_or((0.5, 0.2));
+            flow_dblclick(hwnd, xf, yf);
+        }
         // 让位后强制目标线程走一次「失焦 → 获焦」：`SetFocus(NULL)` 会产生
         // WM_KILLFOCUS，再 `SetFocus(target)` 产生 WM_SETFOCUS。Chromium 正是
         // 靠这两条消息恢复页面焦点，比干等更可靠，也不依赖任何类名。
@@ -406,8 +421,7 @@ fn type_chars(text: &str) {
 
 /// 把前台切给 `hwnd`。本进程不是前台时 `SetForegroundWindow` 会被系统拒绝，
 /// 需要先挂到当前前台线程的输入队列上。
-fn focus_to(hwnd: HWND) {
-    unsafe {
+fn focus_to(hwnd: HWND) {    unsafe {
         let fg = GetForegroundWindow();
         let fg_thread = if fg.is_null() {
             0
@@ -791,8 +805,138 @@ fn flow_killfocus(target: HWND) {
 }
 
 /// 让位后把焦点塞进渲染子窗口，再发键。
-fn flow_rw_focus(target: HWND) {
+/// 复刻产品链路（点输入框 → 抢前台 → 让位 → 塞焦点），塞完**不**发键，
+/// 只每 4ms 采样 `hwndFocus`，打印每次变化。
+///
+/// 要回答的问题：`SetFocus(渲染子窗口)` 之后目标程序会不会立刻把焦点改回
+/// 顶层窗口？如果会，"塞完就发键"这条路本身就不成立。
+fn flow_focus_watch(target: HWND) {
     click_input(target, 0.88);
+    dump_focus("唤出前", target);
+
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+
+    unsafe { ShowWindow(main, SW_SHOW) };
+    focus_to(main);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    dump_focus("面板唤出", target);
+
+    focus_to(target);
+    unsafe { ShowWindow(main, SW_HIDE) };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    while std::time::Instant::now() < deadline {
+        if unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let rw = child_matching(target, "Chrome_RenderWidgetHostHWND");
+    println!("渲染子窗口 {rw:?}");
+    unsafe {
+        let tid = GetWindowThreadProcessId(target, ptr::null_mut());
+        let my = GetCurrentThreadId();
+        let att = AttachThreadInput(my, tid, 1) != 0;
+        SetFocus(if rw.is_null() { target } else { rw });
+        if att {
+            AttachThreadInput(my, tid, 0);
+        }
+    }
+
+    let start = std::time::Instant::now();
+    let mut last: HWND = ptr::null_mut();
+    while start.elapsed() < std::time::Duration::from_millis(400) {
+        let cur = unsafe {
+            let tid = GetWindowThreadProcessId(target, ptr::null_mut());
+            let mut info: GUITHREADINFO = zeroed();
+            info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+            if GetGUIThreadInfo(tid, &mut info) == 0 {
+                ptr::null_mut()
+            } else {
+                info.hwndFocus
+            }
+        };
+        if cur != last {
+            println!(
+                "+{}ms hwndFocus={:?} {}",
+                start.elapsed().as_millis(),
+                cur,
+                class_of(cur)
+            );
+            last = cur;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+}
+
+/// 真实双击路径：点输入框 → 热键唤出面板 → 鼠标双击条目。
+///
+/// 这是唯一还没被自动化覆盖的入口。差别在于「双击」会让鼠标停在面板上，
+/// 面板消失后鼠标下面就是目标窗口。
+fn flow_dblclick(target: HWND, xf: f64, yf: f64) {
+    let mark = unique_mark();
+    rpaste::win::clipboard::write_text(&mark);
+    println!("本次标记 {mark}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    click_input(target, 0.88);
+
+    // 先把主窗口藏起来，保证下面量到的是它自己唤出时的位置
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+
+    hotkey(&[VK_CONTROL], 0xC0);
+    std::thread::sleep(std::time::Duration::from_millis(900));
+
+    let mut r: RECT = unsafe { zeroed() };
+    unsafe { GetWindowRect(main, &mut r) };
+    let w = (r.right - r.left) as f64;
+    let h = (r.bottom - r.top) as f64;
+    let x = r.left + (w * xf) as i32;
+    let y = r.top + (h * yf) as i32;
+    println!(
+        "面板 rect=({},{} {}x{})，双击 ({x},{y})",
+        r.left,
+        r.top,
+        w as i32,
+        h as i32
+    );
+
+    unsafe {
+        SetCursorPos(x, y);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1400));
+}
+
+fn class_of(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return "-".into();
+    }
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 {
+        return "-".into();
+    }
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+fn flow_rw_focus(target: HWND) {    click_input(target, 0.88);
     dump_focus("唤出前", target);
 
     let title = wide("R-Paste");
