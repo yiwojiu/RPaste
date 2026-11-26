@@ -141,6 +141,23 @@ fn main() {
         // 让位后不靠等待，而是给目标补一次 WM_ACTIVATE + WM_SETFOCUS，
         // 看 Blink 会不会因此把页面焦点还回来。
         "refocus" => flow_refocus(hwnd),
+        // 纯键盘：不碰鼠标，用「用户此刻的真实焦点」走一遍唤出 + 粘贴。
+        // 用来区分「双击」和「当前焦点状态」哪个才是失败的原因。
+        "kbd" => {
+            println!("用当前焦点直接唤出（不点击）");
+            dump_focus("唤出前", hwnd);
+            hotkey(&[VK_CONTROL], 0xC0);
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            hotkey(&[VK_MENU], b'1' as u16);
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        }
+        // 让位后把焦点塞到 Chromium 的**渲染子窗口**（Chrome_RenderWidgetHostHWND），
+        // 而不是顶层窗口。Blink 的焦点恢复挂在这个子窗口的 WM_SETFOCUS 上。
+        "rwfocus" => flow_rw_focus(hwnd),
+        // 让位后强制目标线程走一次「失焦 → 获焦」：`SetFocus(NULL)` 会产生
+        // WM_KILLFOCUS，再 `SetFocus(target)` 产生 WM_SETFOCUS。Chromium 正是
+        // 靠这两条消息恢复页面焦点，比干等更可靠，也不依赖任何类名。
+        "refocus2" => flow_killfocus(hwnd),
         // 走真实入口：写一条带唯一标记的剪贴板内容 → 点进输入框 → 清空 →
         // 全局热键唤出 → Alt+1 粘贴第一条。整条链路不掺任何探针补发，
         // 输入框里出现哪个标记就代表哪一次真的粘上了。
@@ -419,8 +436,13 @@ fn dump_focus(tag: &str, hwnd: HWND) {
             return;
         }
         println!(
-            "{tag} hwndFocus={:?} hwndActive={:?} hwndCapture={:?} flags=0x{:x}",
-            info.hwndFocus, info.hwndActive, info.hwndCapture, info.flags
+            "{tag} hwndFocus={:?} hwndActive={:?} hwndCaret={:?} caret=({},{}) flags=0x{:x}",
+            info.hwndFocus,
+            info.hwndActive,
+            info.hwndCaret,
+            info.rcCaret.left,
+            info.rcCaret.top,
+            info.flags
         );
     }
 }
@@ -718,6 +740,114 @@ fn unique_mark() -> String {
         .map(|d| d.as_millis() % 1000000)
         .unwrap_or(0);
     format!("RPMARK{ms}")
+}
+
+/// 让位后强制一次「失焦 → 获焦」，再发键。
+///
+/// 目的不是「等更久」，而是给目标一个明确的信号：你重新拿到了键盘。Chromium
+/// 的页面插入符是在 `WM_SETFOCUS` 的处理里恢复的——而它原本一直没失去过
+/// 系统级焦点（`hwndFocus` 始终是它自己），所以那次恢复从来没被触发过。
+fn flow_killfocus(target: HWND) {
+    click_input(target, 0.88);
+    dump_focus("唤出前", target);
+
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+
+    unsafe { ShowWindow(main, SW_SHOW) };
+    focus_to(main);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    dump_focus("唤出后", target);
+
+    focus_to(target);
+    unsafe { ShowWindow(main, SW_HIDE) };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        if unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    unsafe {
+        let tid = GetWindowThreadProcessId(target, ptr::null_mut());
+        let my = GetCurrentThreadId();
+        let att = AttachThreadInput(my, tid, 1) != 0;
+        SetFocus(ptr::null_mut());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        SetFocus(target);
+        if att {
+            AttachThreadInput(my, tid, 0);
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    dump_focus("重获焦点后", target);
+    paste_burst();
+}
+
+/// 让位后把焦点塞进渲染子窗口，再发键。
+fn flow_rw_focus(target: HWND) {
+    click_input(target, 0.88);
+    dump_focus("唤出前", target);
+
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+
+    unsafe { ShowWindow(main, SW_SHOW) };
+    focus_to(main);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    dump_focus("唤出后", target);
+
+    focus_to(target);
+    unsafe { ShowWindow(main, SW_HIDE) };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        if unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let rw = child_matching(target, "Chrome_RenderWidgetHostHWND");
+    println!("渲染子窗口 {rw:?}");
+    unsafe {
+        let tid = GetWindowThreadProcessId(target, ptr::null_mut());
+        let my = GetCurrentThreadId();
+        let att = AttachThreadInput(my, tid, 1) != 0;
+        SetFocus(if rw.is_null() { target } else { rw });
+        if att {
+            AttachThreadInput(my, tid, 0);
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    dump_focus("塞焦点后", target);
+    paste_burst();
+}
+
+/// 找类名包含 `needle` 的后代窗口。
+fn child_matching(parent: HWND, needle: &str) -> HWND {
+    let mut all: Vec<HWND> = Vec::new();
+    unsafe {
+        EnumChildWindows(parent, Some(collect_cb), &mut all as *mut Vec<HWND> as LPARAM);
+    }
+    for c in all {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetClassNameW(c, buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).contains(needle) {
+            return c;
+        }
+    }
+    ptr::null_mut()
 }
 
 fn focus_hwnd(hwnd: HWND) -> HWND {
