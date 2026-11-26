@@ -19,13 +19,14 @@ use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadI
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MapVirtualKeyW, SendInput, SetFocus, VK_CONTROL,
-    VK_MENU, VK_SHIFT, VK_V, mouse_event,
+    VK_A, VK_DELETE, VK_MENU, VK_SHIFT, VK_V, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetCursorPos, SetForegroundWindow,
-    ShowWindow, WM_KEYDOWN, WM_KEYUP, WM_PASTE,
+    BringWindowToTop, EnumChildWindows, EnumWindows, FindWindowW, GUITHREADINFO, GetClassNameW,
+    GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SetCursorPos, SetForegroundWindow, ShowWindow, WA_ACTIVE, WM_ACTIVATE,
+    WM_KEYDOWN, WM_KEYUP, WM_PASTE, WM_SETFOCUS,
 };
 
 const MARK: &str = "RPTEST-1762";
@@ -126,12 +127,41 @@ fn main() {
         "flow" => flow(hwnd),
         // 复现真实流程，但先记录控件级焦点，事后尝试把它恢复回去
         "flow2" => flow_restore(hwnd),
-        // 走真实入口：全局热键唤出 → Alt+1 粘贴第一条
+        // 打印目标的子窗口树。Electron / Chromium 把渲染面放在子窗口里，
+        // 有没有可 SetFocus 的节点，直接决定能不能照抄钉钉那套。
+        "tree" => tree(hwnd),
+        // 复现真实链路，让位后等 `flowx:<ms>` 毫秒再发键。用来判定「是不是
+        // Chromium 的页面焦点恢复得比 80ms 慢」。
+        // 可选 `@<frac>` 指定点击输入区的高度比例（Electron 各程序差异很大，
+        // 点偏了实验前提就不成立：页面焦点压根没进输入框）。
+        m if m.starts_with("flowx:") => {
+            let (ms, frac) = parse_flowx(&m[6..]);
+            flow_with_wait(hwnd, std::time::Duration::from_millis(ms), frac);
+        }
+        // 让位后不靠等待，而是给目标补一次 WM_ACTIVATE + WM_SETFOCUS，
+        // 看 Blink 会不会因此把页面焦点还回来。
+        "refocus" => flow_refocus(hwnd),
+        // 走真实入口：写一条带唯一标记的剪贴板内容 → 点进输入框 → 清空 →
+        // 全局热键唤出 → Alt+1 粘贴第一条。整条链路不掺任何探针补发，
+        // 输入框里出现哪个标记就代表哪一次真的粘上了。
         "e2e" => {
+            let mark = unique_mark();
+            rpaste::win::clipboard::write_text(&mark);
+            println!("本次标记 {mark}");
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            click_input(hwnd, 0.88);
             hotkey(&[VK_CONTROL], 0xC0);
-            std::thread::sleep(std::time::Duration::from_millis(1000));
+            std::thread::sleep(std::time::Duration::from_millis(1200));
             hotkey(&[VK_MENU], b'1' as u16);
             std::thread::sleep(std::time::Duration::from_millis(1000));
+        }
+        // 二分：先让 R-Paste 走一遍真实粘贴，再由探针自己发一次同样的键。
+        // 前者不生效、后者生效 → 问题在「谁发的键」，不在焦点和时序。
+        // `e2e2` 等价 `split:0`；`split:<ms>` 控制探针在 R-Paste 之后多等多久。
+        "e2e2" => e2e_split(hwnd, std::time::Duration::from_millis(900)),
+        m if m.starts_with("split:") => {
+            let ms = m[6..].parse::<u64>().unwrap_or(0);
+            e2e_split(hwnd, std::time::Duration::from_millis(ms));
         }
         _ => paste_burst(),
     }
@@ -514,6 +544,180 @@ fn flow_restore(target: HWND) {
     }
 
     paste_burst();
+}
+
+/// 打印目标窗口的全部后代窗口。
+///
+/// Chromium / Electron 的输入控件不在原生窗口树里，但渲染面
+/// （`Chrome_RenderWidgetHostHWND`、`Intermediate D3D Window` 之类）在。
+/// 有没有一个能 `SetFocus` 的节点，决定钉钉那套做法能不能搬过来。
+fn tree(hwnd: HWND) {
+    unsafe {
+        println!("顶层 {:?} {}", hwnd, describe(hwnd));
+        let mut all: Vec<HWND> = Vec::new();
+        EnumChildWindows(hwnd, Some(collect_cb), &mut all as *mut Vec<HWND> as LPARAM);
+        println!("后代 {} 个", all.len());
+        for c in all {
+            let mut rect: RECT = zeroed();
+            GetWindowRect(c, &mut rect);
+            println!(
+                "  {:?} parent={:?} vis={} rect=({},{} {}x{}) {}",
+                c,
+                GetParent(c),
+                IsWindowVisible(c),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                describe(c)
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn collect_cb(hwnd: HWND, lp: LPARAM) -> i32 {
+    let v = unsafe { &mut *(lp as *mut Vec<HWND>) };
+    v.push(hwnd);
+    1
+}
+
+/// 解析 `800@0.88` 形式的参数：等待毫秒 + 可选点击高度比例。
+fn parse_flowx(s: &str) -> (u64, f64) {
+    match s.split_once('@') {
+        Some((ms, frac)) => (
+            ms.parse().unwrap_or(80),
+            frac.parse().unwrap_or(0.88),
+        ),
+        None => (s.parse().unwrap_or(80), 0.88),
+    }
+}
+
+/// 完整复现生产链路，但「让位」后的等待时长可控。
+///
+/// 开始前先真点一下输入区，制造「用户本来就在这个输入框里打字」的前提——
+/// 这是唯一能保证 Chromium 有页面级 caret 的办法。
+fn flow_with_wait(target: HWND, wait: std::time::Duration, frac: f64) {
+    click_input(target, frac);
+    dump_focus("唤出前", target);
+
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+
+    unsafe { ShowWindow(main, SW_SHOW) };
+    focus_to(main);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    dump_focus("唤出后", target);
+
+    focus_to(target);
+    unsafe { ShowWindow(main, SW_HIDE) };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        if unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    std::thread::sleep(wait);
+    println!("让位后等 {}ms", wait.as_millis());
+    dump_focus("发键前", target);
+    paste_burst();
+}
+
+/// 让位后主动补一次激活消息，看 Blink 认不认。
+fn flow_refocus(target: HWND) {
+    click_input(target, 0.72);
+    dump_focus("唤出前", target);
+
+    let title = wide("R-Paste");
+    let main = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    if main.is_null() {
+        println!("找不到 R-Paste 主窗口");
+        return;
+    }
+
+    unsafe { ShowWindow(main, SW_SHOW) };
+    focus_to(main);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    dump_focus("唤出后", target);
+
+    focus_to(target);
+    unsafe { ShowWindow(main, SW_HIDE) };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        if unsafe { GetForegroundWindow() } == target {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    unsafe {
+        PostMessageW(target, WM_ACTIVATE, WA_ACTIVE as usize, 0);
+        PostMessageW(target, WM_SETFOCUS, 0, 0);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    dump_focus("补激活后", target);
+    paste_burst();
+}
+
+/// 让 R-Paste 走一遍真实粘贴，紧接着探针自己再发一次同样的键。
+///
+/// 两段内容不同：输入框里出现哪个，就知道是哪一方发的键生效了。
+fn e2e_split(target: HWND, extra: std::time::Duration) {
+    click_input(target, 0.88);
+    clear_input();
+    dump_focus("唤出前", target);
+
+    hotkey(&[VK_CONTROL], 0xC0);
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    hotkey(&[VK_MENU], b'1' as u16);
+    std::thread::sleep(extra);
+    dump_focus(&format!("R-Paste 发完+{}ms", extra.as_millis()), target);
+
+    let mark = format!("PROBE-{}", extra.as_millis());
+    rpaste::win::clipboard::write_text(&mark);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    paste_burst();
+    println!("探针已发键 {mark}（目标窗口 {:?}）", unsafe {
+        GetForegroundWindow()
+    });
+}
+
+/// 清空目标窗口的输入框：Ctrl+A 全选、Delete 删除。
+///
+/// 每次实验都从空输入框开始，否则分不清「这次粘上了」和「上次的残留」。
+fn clear_input() {
+    let all = [
+        key(VK_CONTROL, false),
+        key(VK_A, false),
+        key(VK_A, true),
+        key(VK_CONTROL, true),
+    ];
+    unsafe {
+        SendInput(4, all.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let del = [key(VK_DELETE, false), key(VK_DELETE, true)];
+    unsafe {
+        SendInput(2, del.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    println!("已清空输入框");
+}
+
+/// 每次实验用的唯一标记，避免和输入框里的残留混在一起。
+fn unique_mark() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() % 1000000)
+        .unwrap_or(0);
+    format!("RPMARK{ms}")
 }
 
 fn focus_hwnd(hwnd: HWND) -> HWND {
