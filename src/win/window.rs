@@ -423,15 +423,18 @@ pub fn paste_to_previous() -> bool {
     // 不到子控件那次 `SetFocus`，又恢复得比原生控件慢，得单独走一条路。
     let self_focus = want == target;
     let has_want = !want.is_null() && want != target && unsafe { IsChild(target, want) } != 0;
-    let focused = if has_want {
+    // Chromium / Electron 系（Chrome、VS Code、WorkBuddy、飞书…）有独立的渲染
+    // 子窗口，页面里的聚焦元素（插入符）挂在它的 `WM_SETFOCUS` 上。这类程序
+    // **不能靠等**：`hwndFocus` 早早就是它自己或渲染子窗口了，可插入符还没
+    // 恢复，等到了也是白等。必须主动塞一次，让它收到那条消息。
+    let render = render_child(target);
+    let focused = if let Some(render) = render {
+        force_render_focus(target, render);
+        true
+    } else if has_want {
         wait_focus_hwnd(target, want, FOCUS_SELF_RETURN) || restore_focus(target, want)
     } else if self_focus {
-        // 这类程序从不主动把焦点"还回来"：它的顶层窗口从失活到激活，系统级
-        // `hwndFocus` 一直是它自己，所以没有任何变化可等。真正要唤醒的是
-        // **渲染子窗口**（Chromium 的 `Chrome_RenderWidgetHostHWND`）——页面里的
-        // 聚焦元素（插入符）挂在它的 `WM_SETFOCUS` 上，只聚焦顶层窗口到不了那一层。
-        let render = render_child(target).unwrap_or(target);
-        wait_focus_hwnd(target, render, FOCUS_SELF_RETURN) || restore_focus(target, render)
+        wait_input_focus(target, FOCUS_SELF_RETURN) || restore_focus(target, target)
     } else {
         wait_input_focus(target, FOCUS_TIMEOUT)
     };
@@ -440,7 +443,7 @@ pub fn paste_to_previous() -> bool {
     // 焦点先给顶层窗口、再给输入框子窗口，多留一点让它落定。
     // 自己就是按键接收者的程序（Chromium 系）要多等：`hwndFocus` 早就回来了，
     // 但页面级插入符要等渲染器恢复，这时发键会被它当成「无焦点时的按键」丢掉。
-    std::thread::sleep(if self_focus {
+    std::thread::sleep(if render.is_some() || self_focus {
         FOCUS_SETTLE_SELF
     } else {
         FOCUS_SETTLE
@@ -468,17 +471,20 @@ pub fn paste_to_previous() -> bool {
     let ok = send_ctrl_v();
     // 这条日志是排查「在某些程序里粘不上」的第一手材料：`ok=true` 说明按键
     // 确实投递出去了，那就是对方程序自己忽略了注入的按键，而不是我们没发。
+    let path = if render.is_some() {
+        "·渲染"
+    } else if has_want {
+        "·控件级"
+    } else if self_focus {
+        "·顶层"
+    } else {
+        ""
+    };
     crate::log_info!(
-        "粘贴 Ctrl+V → {}（{}ms，焦点 {focus_ms}ms{}，投递={ok}）",
+        "粘贴 Ctrl+V → {}（{}ms，焦点 {focus_ms}ms{path}，发键时 hwndFocus={}，投递={ok}）",
         describe(target),
         started.elapsed().as_millis(),
-        if has_want {
-            "·控件级"
-        } else if self_focus {
-            "·顶层"
-        } else {
-            ""
-        }
+        describe(focused_window(target))
     );
     ok
 }
@@ -556,6 +562,27 @@ fn focused_window(target: HWND) -> HWND {
 ///
 /// 这一步是给「自己不恢复焦点」的程序兜底的：对正常程序焦点早就回来了，
 /// 根本走不到这里。
+/// 无条件把焦点塞进渲染子窗口，只塞一次、不复查。
+///
+/// Chromium 收到这条 `WM_SETFOCUS` 才会去恢复页面里的聚焦元素；之后它可能
+/// 马上把 `hwndFocus` 改回别的值，但插入符已经恢复了——所以这里**不能复查**，
+/// 复查会把它误判成失败，然后走一堆重试反而打乱节奏。探针实测：复查版失败，
+/// 单次塞入再等 80ms 发键成功。
+fn force_render_focus(target: HWND, render: HWND) {
+    let tid = unsafe { GetWindowThreadProcessId(target, ptr::null_mut()) };
+    if tid == 0 {
+        return;
+    }
+    unsafe {
+        let my = GetCurrentThreadId();
+        let attached = tid != my && AttachThreadInput(my, tid, 1) != 0;
+        SetFocus(render);
+        if attached {
+            AttachThreadInput(my, tid, 0);
+        }
+    }
+}
+
 fn restore_focus(target: HWND, focus: HWND) -> bool {
     let tid = unsafe { GetWindowThreadProcessId(target, ptr::null_mut()) };
     if tid == 0 {
