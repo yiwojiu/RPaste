@@ -21,8 +21,8 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG,
-    PostQuitMessage, RegisterClassW, TranslateMessage, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, WNDCLASSW,
 };
 
 use super::{hotkey, tray, window};
@@ -30,6 +30,28 @@ use super::{hotkey, tray, window};
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_HOTKEY: u32 = 0x0312;
 const WM_DESTROY: u32 = 0x0002;
+
+/// 监听窗口的类名。
+///
+/// 第二个实例靠它找到老实例的窗口——那个窗口是隐藏的、标题也等于类名，
+/// 只能按类名找。
+const CLASS_NAME: &str = "RPasteClipboardListener";
+
+/// 请已在运行的实例重建托盘图标。
+///
+/// 由第二个实例在退出前调用。用户双击 exe 通常有两种原因：想用一下，
+/// 或者托盘里找不到图标了。前者老实例会自己弹窗（见 `window::show_at_cursor`），
+/// 后者只能靠这条消息补救。
+pub fn notify_refresh_tray() {
+    let class_name: Vec<u16> = CLASS_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hwnd = unsafe { FindWindowW(class_name.as_ptr(), ptr::null()) };
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, tray::WM_REFRESH_TRAY, 0, 0) };
+    }
+}
 
 /// 退出时用来通知 worker 收尾。
 static CMD_TX: OnceLock<crossbeam_channel::Sender<crate::capture::Command>> = OnceLock::new();
@@ -100,7 +122,10 @@ fn run() -> anyhow::Result<()> {
             anyhow::bail!("GetModuleHandleW 失败");
         }
 
-        let class_name: Vec<u16> = "RPasteClipboardListener\0".encode_utf16().collect();
+        let class_name: Vec<u16> = CLASS_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
 
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(wndproc);
@@ -172,6 +197,18 @@ fn run() -> anyhow::Result<()> {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // 资源管理器重启会清空整个托盘并广播 `TaskbarCreated`，不在这里重新注册，
+    // 图标就永久消失——进程还在跑、剪贴板照常记录，但用户完全看不到它。
+    // 这条消息的 id 是运行时分配的，所以只能和 `tray::taskbar_created()` 比对。
+    if msg == tray::taskbar_created() {
+        if tray::refresh(hwnd) {
+            crate::log_info!("资源管理器已重启，托盘图标重新注册成功");
+        } else {
+            crate::log_warn!("资源管理器重启后托盘图标重新注册失败");
+        }
+        return 0;
+    }
+
     match msg {
         WM_CLIPBOARDUPDATE => {
             let seq = unsafe { GetClipboardSequenceNumber() };
@@ -199,6 +236,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             match unsafe { hotkey::reload(hwnd) } {
                 Ok(()) => crate::log_info!("热键已切换为 {}", hotkey::Hotkey::load().label()),
                 Err(err) => crate::log_warn!("{err}，沿用原热键"),
+            }
+            0
+        }
+        tray::WM_REFRESH_TRAY => {
+            // 第二个实例启动时发现已经有我们在跑，会投这条消息过来。
+            // 用户双击 exe 往往正是因为「托盘里找不到图标」，所以顺手重建一次。
+            if tray::refresh(hwnd) {
+                crate::log_info!("收到新实例请求，托盘图标已重建");
+            } else {
+                crate::log_warn!("收到新实例请求，但托盘图标重建失败");
             }
             0
         }

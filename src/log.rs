@@ -26,18 +26,37 @@ struct Sink {
 
 static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
 
-/// 初始化日志。失败只会丢日志，不该影响主功能，所以不返回错误。
+/// 初始化日志。
+///
+/// 主路径是用户数据目录；**打不开就往 exe 同目录退一次**。日志是排查启动
+/// 失败的唯一线索，一旦落不了盘，出了问题就完全瞎了——宁可文件散落在程序
+/// 旁边，也不能静默丢日志。
 pub fn init(dir: &Path) {
-    let path = dir.join("rpaste.log");
-    let (file, written) = match open_append(&path) {
-        Some(v) => v,
-        None => return,
+    if try_open(&dir.join("rpaste.log")) {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            try_open(&parent.join("rpaste-fallback.log"));
+        }
+    }
+}
+
+fn try_open(path: &Path) -> bool {
+    let Some((file, written)) = open_append(path) else {
+        return false;
     };
-    let _ = SINK.set(Mutex::new(Sink {
-        path,
+    SINK.set(Mutex::new(Sink {
+        path: path.to_path_buf(),
         file,
         written,
-    }));
+    }))
+    .is_ok()
+}
+
+/// 日志通道是否就绪。没就绪时调用方应当在启动失败路径上直接弹窗告知用户。
+pub fn is_ready() -> bool {
+    SINK.get().is_some()
 }
 
 fn open_append(path: &Path) -> Option<(File, u64)> {

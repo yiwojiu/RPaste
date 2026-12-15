@@ -18,12 +18,12 @@ use eframe::egui::{self, Color32};
 
 /// 缩略图占位、内嵌小方块。
 pub const RADIUS_XS: f32 = 3.0;
-/// 图标按钮的 hover 底色（搜索框里的 ✕）。
-pub const RADIUS_SM: f32 = 4.0;
-/// 列表卡片。
-pub const RADIUS_MD: f32 = 6.0;
+/// 图标按钮的 hover 底色（搜索框里的 ✕）、键帽、小控件。
+pub const RADIUS_SM: f32 = 5.0;
+/// 列表卡片、搜索栏。
+pub const RADIUS_MD: f32 = 10.0;
 /// 浮层卡片、预览窗。
-pub const RADIUS_LG: f32 = 10.0;
+pub const RADIUS_LG: f32 = 12.0;
 /// chip 与搜索框：胶囊形。给一个大于高度一半的值，`CornerRadius` 内部会夹到
 /// 高度的一半，写 999 比自己算 `height/2` 稳——高度会随字号变。
 pub const RADIUS_PILL: f32 = 999.0;
@@ -35,11 +35,15 @@ pub const GAP_MD: f32 = 8.0;
 pub const GAP_LG: f32 = 12.0;
 
 /// 卡片内边距（左、右、上、下）。
-pub const CARD_PAD_X: i8 = 8;
-pub const CARD_PAD_Y: i8 = 5;
+pub const CARD_PAD_X: i8 = 12;
+pub const CARD_PAD_Y: i8 = 8;
 /// chip 内边距。
-pub const CHIP_PAD_X: i8 = 8;
-pub const CHIP_PAD_Y: i8 = 3;
+///
+/// 原先是 8/3（整颗约 20px 高、字 11px），在高 DPI 屏上肉眼要凑近看。
+/// 提到 12/5、字号跟着走 `FONT_CHIP` 之后整颗约 27px——一行里四颗并排仍放得下，
+/// 但不再是一排小药丸。
+pub const CHIP_PAD_X: i8 = 12;
+pub const CHIP_PAD_Y: i8 = 5;
 
 /// 底部状态栏总高。
 ///
@@ -63,6 +67,9 @@ pub const KEY_PAD_X: f32 = 5.0;
 
 /// 次要信息：时间、字节数、命中次数。
 pub const FONT_SM: f32 = 11.0;
+/// 筛选 chip 的文字：比正文小半档，但比 `FONT_SM` 大——11px 的中文在这类
+/// 高分屏上笔画糊成一团，把整排分类读成"灰块"。
+pub const FONT_CHIP: f32 = 12.5;
 /// 正文。
 pub const FONT_BODY: f32 = 13.0;
 /// 浮层标题（「设置」这类只有一个词的标题）。比正文大一档就够，
@@ -72,12 +79,25 @@ pub const FONT_TITLE: f32 = 14.0;
 /// 比 Small 大一档——它在窗口最下沿，离眼睛最远，11px 撑不住。
 pub const FONT_FOOT: f32 = 12.0;
 /// 预览区（等宽）。
-pub const FONT_MONO: f32 = 13.0;
+pub const FONT_MONO: f32 = 13.5;
 
 // ---------------------------------------------------------------- 语义色
 
 /// 主强调色：选中态、焦点环、主按钮。
-pub const ACCENT: Color32 = Color32::from_rgb(0x2C, 0x5E, 0x8A);
+///
+/// `#2563EB` — 白字压在上面 4.5:1 以上（小字号也过 WCAG AA）。
+pub const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
+/// 深色背景上把强调色当**文字**用时要换的亮色。
+///
+/// 同一个 `ACCENT` 作填充没问题（配白字），但直接当深底上的文字色，
+/// 对比度只有 3.2:1 —— 不到 AA。亮一档的蓝在深底上回到 7:1。
+pub const ACCENT_ON_DARK: Color32 = Color32::from_rgb(0x7A, 0xAE, 0xFF);
+
+/// 强调色当文字用：浅色主题用本值，深色主题换 `ACCENT_ON_DARK`。
+pub fn accent_text(dark: bool) -> Color32 {
+    if dark { ACCENT_ON_DARK } else { ACCENT }
+}
+
 /// 收藏星标。
 pub const PIN: Color32 = Color32::from_rgb(228, 172, 45);
 /// 错误、源文件失效。
@@ -95,6 +115,106 @@ pub const KIND_FILES: Color32 = Color32::from_rgb(0x99, 0x3C, 0x1D);
 /// 返回 alpha 已经压到很低，直接 `rect_filled` 也不会盖住文字。
 pub fn wash(c: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+// ---------------------------------------------------------------- 表面层级
+
+/// 面板底色（亚克力之上的那一层）。浅色是略灰的白，让白色卡片能"浮"出来。
+pub fn panel_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(24, 24, 28, 230)
+    } else {
+        Color32::from_rgba_unmultiplied(240, 241, 245, 246)
+    }
+}
+
+/// 卡片底色：比面板亮一档。浅色为纯白，深色为亮一档的灰。
+pub fn card_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(30, 30, 34)
+    } else {
+        Color32::from_rgb(0xFF, 0xFF, 0xFF)
+    }
+}
+
+/// 卡片描边：极淡的一条，只负责把边界勾出来，不参与视觉重量。
+pub fn card_stroke(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 26)
+    }
+}
+
+/// 两个颜色按 `t` 线性混合（不透明）。
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| ((x as f32) + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// 卡片 hover 时的底色：从 `card_fill` 向一档更深的灰插值，`t` 是动画进度。
+pub fn card_hover_fill(dark: bool, t: f32) -> Color32 {
+    let target = if dark {
+        Color32::from_rgb(44, 44, 50)
+    } else {
+        Color32::from_rgb(245, 246, 249)
+    };
+    mix(card_fill(dark), target, t)
+}
+
+/// 选中行底色。
+pub fn selected_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(110, 168, 255, 34)
+    } else {
+        Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 20)
+    }
+}
+
+/// 选中行描边。
+pub fn selected_stroke(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(110, 168, 255, 110)
+    } else {
+        Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 90)
+    }
+}
+
+/// 搜索栏底色。
+pub fn search_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(20, 20, 23)
+    } else {
+        Color32::from_rgb(0xFF, 0xFF, 0xFF)
+    }
+}
+
+/// 搜索栏描边。
+pub fn search_stroke(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 30)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 34)
+    }
+}
+
+/// 未选中 chip 的底色。
+pub fn chip_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 14)
+    }
+}
+
+/// 未选中 chip 的文字色。
+pub fn chip_text(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xB4, 0xBC, 0xCB)
+    } else {
+        Color32::from_rgb(0x47, 0x55, 0x69)
+    }
 }
 
 /// 设置 / 关于面板打开时，背景压暗的强度（0~255）。
@@ -129,6 +249,13 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.scroll.bar_inner_margin = 2.0;
 
         style.visuals.selection.stroke.width = 1.0;
+        // 文本选区（搜索命中高亮、选中文本）统一到主强调色，别再去用 egui
+        // 默认那套偏紫的蓝——它和选中卡片的淡蓝底摆在一起不是一个色系。
+        style.visuals.selection.bg_fill = if style.visuals.dark_mode {
+            Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 130)
+        } else {
+            Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 60)
+        };
 
         // 面板底色半透明：底下是 DWM 合成的亚克力，画成全不透明就把材质盖死了。
         //
@@ -136,11 +263,7 @@ pub fn install(ctx: &egui::Context) {
         // 弱化文字在浅色亚克力上几乎糊成一片——系统亚克力本身已经叠了一层
         // 白色蒙版，再压一层半透明白就白了。238 保留隐约的通透感，同时把
         // 灰字对比度拉回到可读范围。
-        style.visuals.panel_fill = if style.visuals.dark_mode {
-            Color32::from_rgba_unmultiplied(26, 26, 30, 226)
-        } else {
-            Color32::from_rgba_unmultiplied(250, 250, 252, 238)
-        };
+        style.visuals.panel_fill = panel_fill(style.visuals.dark_mode);
 
         // 字号映射：`RichText::small()` 用的是 Small 这一档，
         // 默认 10 在中文下偏糊，提到 11。

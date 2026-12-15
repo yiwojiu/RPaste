@@ -10,7 +10,7 @@
 use std::mem::zeroed;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
@@ -18,15 +18,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MapVirtualKeyW, SendInput, SetFocus, VK_CONTROL,
-    VK_A, VK_DELETE, VK_MENU, VK_SHIFT, VK_V, mouse_event,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MapVirtualKeyW, SendInput, SetFocus, VK_A,
+    VK_CONTROL, VK_DELETE, VK_MENU, VK_SHIFT, VK_V, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, FindWindowW, GUITHREADINFO, GetClassNameW,
     GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SetCursorPos, SetForegroundWindow, ShowWindow, WA_ACTIVE, WM_ACTIVATE,
-    WM_KEYDOWN, WM_KEYUP, WM_PASTE, WM_SETFOCUS,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SetCursorPos, SetForegroundWindow, ShowWindow, WA_ACTIVE, WM_ACTIVATE, WM_KEYDOWN,
+    WM_KEYUP, WM_PASTE, WM_SETFOCUS,
 };
 
 const MARK: &str = "RPTEST-1762";
@@ -130,6 +130,10 @@ fn main() {
         // 打印目标的子窗口树。Electron / Chromium 把渲染面放在子窗口里，
         // 有没有可 SetFocus 的节点，直接决定能不能照抄钉钉那套。
         "tree" => tree(hwnd),
+        // 直接在独立进程里试 AttachThreadInput，看这个环境下到底能不能附加。
+        // 产品进程里 attach 一直返回 ACCESS_DENIED，需要分清是环境限制
+        // 还是产品自身状态导致的。
+        "attachtest" => attach_test(hwnd),
         // 复现真实链路，让位后等 `flowx:<ms>` 毫秒再发键。用来判定「是不是
         // Chromium 的页面焦点恢复得比 80ms 慢」。
         // 可选 `@<frac>` 指定点击输入区的高度比例（Electron 各程序差异很大，
@@ -426,7 +430,8 @@ fn type_chars(text: &str) {
 
 /// 把前台切给 `hwnd`。本进程不是前台时 `SetForegroundWindow` 会被系统拒绝，
 /// 需要先挂到当前前台线程的输入队列上。
-fn focus_to(hwnd: HWND) {    unsafe {
+fn focus_to(hwnd: HWND) {
+    unsafe {
         let fg = GetForegroundWindow();
         let fg_thread = if fg.is_null() {
             0
@@ -625,10 +630,7 @@ unsafe extern "system" fn collect_cb(hwnd: HWND, lp: LPARAM) -> i32 {
 /// 解析 `800@0.88` 形式的参数：等待毫秒 + 可选点击高度比例。
 fn parse_flowx(s: &str) -> (u64, f64) {
     match s.split_once('@') {
-        Some((ms, frac)) => (
-            ms.parse().unwrap_or(80),
-            frac.parse().unwrap_or(0.88),
-        ),
+        Some((ms, frac)) => (ms.parse().unwrap_or(80), frac.parse().unwrap_or(0.88)),
         None => (s.parse().unwrap_or(80), 0.88),
     }
 }
@@ -959,10 +961,7 @@ fn flow_dblclick(target: HWND, xf: f64, yf: f64) {
     let y = r.top + (h * yf) as i32;
     println!(
         "面板 rect=({},{} {}x{})，双击 ({x},{y})",
-        r.left,
-        r.top,
-        w as i32,
-        h as i32
+        r.left, r.top, w as i32, h as i32
     );
 
     unsafe {
@@ -989,7 +988,8 @@ fn class_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n as usize])
 }
 
-fn flow_rw_focus(target: HWND) {    click_input(target, 0.88);
+fn flow_rw_focus(target: HWND) {
+    click_input(target, 0.88);
     dump_focus("唤出前", target);
 
     let title = wide("R-Paste");
@@ -1032,10 +1032,51 @@ fn flow_rw_focus(target: HWND) {    click_input(target, 0.88);
 }
 
 /// 找类名包含 `needle` 的后代窗口。
+/// 直接试 AttachThreadInput，把每一步的返回值与 GetLastError 都打出来。
+fn attach_test(target: HWND) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        println!("前台窗口 {fg:?} ({})", class_of(fg));
+        let fg_tid = GetWindowThreadProcessId(fg, ptr::null_mut());
+        let t_tid = GetWindowThreadProcessId(target, ptr::null_mut());
+        let my = GetCurrentThreadId();
+        println!("线程：前台={fg_tid} 目标={t_tid} 本进程={my}");
+
+        let a = AttachThreadInput(my, t_tid, 1);
+        let err = GetLastError();
+        println!("Attach(my, 目标线程) = {a}，LastError={err}");
+
+        if a != 0 {
+            let rw = child_matching(target, "Chrome_RenderWidgetHostHWND");
+            println!("渲染子窗口 {rw:?}");
+            SetFocus(if rw.is_null() { target } else { rw });
+            let e2 = GetLastError();
+            println!("SetFocus 后 LastError={e2}");
+            dump_focus("SetFocus 后", target);
+            AttachThreadInput(my, t_tid, 0);
+        } else {
+            // 换一种：附加到前台线程，看是不是只有目标线程拒绝
+            let b = if fg_tid != 0 && fg_tid != my {
+                AttachThreadInput(my, fg_tid, 1)
+            } else {
+                0
+            };
+            println!("Attach(my, 前台线程) = {b}，LastError={}", GetLastError());
+            if b != 0 {
+                AttachThreadInput(my, fg_tid, 0);
+            }
+        }
+    }
+}
+
 fn child_matching(parent: HWND, needle: &str) -> HWND {
     let mut all: Vec<HWND> = Vec::new();
     unsafe {
-        EnumChildWindows(parent, Some(collect_cb), &mut all as *mut Vec<HWND> as LPARAM);
+        EnumChildWindows(
+            parent,
+            Some(collect_cb),
+            &mut all as *mut Vec<HWND> as LPARAM,
+        );
     }
     for c in all {
         let mut buf = [0u16; 128];

@@ -23,10 +23,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, FindWindowW, GUITHREADINFO, GWL_EXSTYLE, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsChild, IsIconic, IsWindowVisible,
-    PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WM_PAINT, WM_SETFOCUS, WS_EX_LAYERED,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsChild, IsIconic,
+    IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, WM_PAINT, WM_SETFOCUS,
+    WS_EX_LAYERED,
 };
 
 /// eframe 主窗口的标题，`main.rs` 里 `with_title` 设的就是它。
@@ -265,7 +266,7 @@ pub fn poke_repaint() {
 ///
 /// 失败不影响功能：Win10 及更早版本不认识这些属性，调用返回错误码，
 /// 窗口退回 egui 自己画的半透明底色，只是少了那层材质。
-pub fn apply_backdrop() {
+pub fn apply_backdrop(dark: bool) {
     use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::Controls::MARGINS;
 
@@ -312,6 +313,47 @@ pub fn apply_backdrop() {
         if hr < 0 {
             crate::log_info!("系统材质不可用（{hr:#x}），退回纯色背景");
         }
+
+        // 标题栏也归入主题：颜色和面板同色、文字用正文色。
+        //
+        // 不做这一步，浅色内容配白色标题栏还能看，但深色内容上面顶着一条
+        // 白标题栏，整窗像被截成两半。`USE_IMMERSIVE_DARK_MODE` 管按钮/边框的
+        // 明暗，`CAPTION_COLOR` / `TEXT_COLOR` 管脸面——三项都给，三者才一致。
+        // COLORREF 的字节序是 0x00BBGGRR，不是 RGB。
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+        let colorref =
+            |r: u8, g: u8, b: u8| -> u32 { (b as u32) << 16 | (g as u32) << 8 | r as u32 };
+        let mut mode: u32 = u32::from(dark);
+        let mut caption = if dark {
+            colorref(26, 26, 30)
+        } else {
+            colorref(243, 244, 247) // 与 theme::panel_fill 浅色同色
+        };
+        let mut caption_text = if dark {
+            colorref(0xE6, 0xE8, 0xEC)
+        } else {
+            colorref(0x1D, 0x1F, 0x24)
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &mut mode as *mut u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &mut caption as *mut u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &mut caption_text as *mut u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
 
         // 关键一步：让 DWM 把整个客户区纳入「框架扩展」范围。
         //
@@ -469,7 +511,11 @@ pub fn paste_to_previous() -> bool {
     // 焦点先给顶层窗口、再给输入框子窗口，多留一点让它落定。
     // 自己就是按键接收者的程序（Chromium 系）要多等：`hwndFocus` 早就回来了，
     // 但页面级插入符要等渲染器恢复，这时发键会被它当成「无焦点时的按键」丢掉。
-    std::thread::sleep(if render.is_some() || self_focus {
+    // 走了点击兜底时，焦点是点击刚刚建立起来的，不需要再为「渲染器恢复插入符」
+    // 留窗口——多等只会给目标把它收回去的机会。
+    std::thread::sleep(if clicked {
+        Duration::from_millis(40)
+    } else if render.is_some() || self_focus {
         FOCUS_SETTLE_SELF
     } else {
         FOCUS_SETTLE
@@ -541,23 +587,66 @@ pub fn paste_to_previous() -> bool {
 /// 类名固定是 `Chrome_RenderWidgetHostHWND`（Chromium 自己命名的，Electron
 /// 应用如 VS Code、飞书、WorkBuddy 全都一样）。把焦点交给它，Blink 才会走
 /// 一次 `SetFocused(true)`，恢复页面里的聚焦元素。
+///
+/// **只认直接子窗口**。Word、钉钉这类程序自己也内嵌了 WebView2（类名同样是
+/// `Chrome_RenderWidgetHostHWND`，窗口标题 `Chrome Legacy Window`），但它埋在
+/// 更深的层级里，真正接收文字的是原生编辑区（Word 是 `_WwG`）。早期版本递归
+/// 找第一个命中就返回，结果在 Word 里把焦点塞进了网页组件——现场日志：
+/// 唤出时记下的是 `[_WwG] Microsoft Word 文档`，发键时 `hwndFocus` 却成了
+/// `[Chrome_RenderWidgetHostHWND] Chrome Legacy Window`，Ctrl+V 粘进了网页
+/// 而不是文档。
+///
+/// 顶层窗口本身就是 Chromium 宿主（类名 `Chrome_WidgetWin_*`）时才允许往下钻：
+/// 那时整棵窗口树都由它自己绘制，不存在「粘错地方」的可能，而某些 Electron
+/// 版本会把渲染窗口多套一层。
 fn render_child(target: HWND) -> Option<HWND> {
+    if let Some(hit) = find_render_child(target, true) {
+        return Some(hit);
+    }
+    if is_chromium_host(target) {
+        return find_render_child(target, false);
+    }
+    None
+}
+
+/// `direct_only` 为真时只接受 `target` 的直接子窗口。
+fn find_render_child(target: HWND, direct_only: bool) -> Option<HWND> {
+    struct Ctx {
+        target: HWND,
+        direct_only: bool,
+        found: Option<HWND>,
+    }
+
     unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> i32 {
-        let out = unsafe { &mut *(lp as *mut Option<HWND>) };
+        let ctx = unsafe { &mut *(lp as *mut Ctx) };
+        if ctx.direct_only && unsafe { GetParent(hwnd) } != ctx.target {
+            return 1;
+        }
         let mut buf = [0u16; 128];
         let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
         if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).contains("RenderWidgetHost") {
-            *out = Some(hwnd);
+            ctx.found = Some(hwnd);
             return 0;
         }
         1
     }
 
-    let mut found: Option<HWND> = None;
+    let mut ctx = Ctx {
+        target,
+        direct_only,
+        found: None,
+    };
     unsafe {
-        EnumChildWindows(target, Some(collect), &mut found as *mut Option<HWND> as LPARAM);
+        EnumChildWindows(target, Some(collect), &mut ctx as *mut Ctx as LPARAM);
     }
-    found
+    ctx.found
+}
+
+/// 顶层窗口是不是 Chromium 宿主（Chrome、Electron 应用都是这个类名）。
+fn is_chromium_host(target: HWND) -> bool {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(target, buf.as_mut_ptr(), buf.len() as i32) };
+    n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("Chrome_WidgetWin_")
 }
 
 /// 等目标窗口所在线程拿到输入焦点（`hwndFocus` 非空）。
@@ -628,10 +717,7 @@ fn force_render_focus(target: HWND, render: HWND) -> bool {
         }
         // 附加不上也补一条 WM_SETFOCUS：走消息队列不需要附加，有时候能救。
         PostMessageW(render, WM_SETFOCUS, 0, 0);
-        crate::log_info!(
-            "线程附加失败（tid={tid}，错误码 {}）",
-            GetLastError()
-        );
+        crate::log_info!("线程附加失败（tid={tid}，错误码 {}）", GetLastError());
         false
     }
 }
@@ -672,7 +758,18 @@ fn click_previous_spot(target: HWND) -> bool {
     if unsafe { GetCursorPos(&mut saved) } == 0 {
         return false;
     }
-    crate::log_info!("改用点击恢复焦点：({}, {})", spot.x, spot.y);
+    crate::log_info!(
+        "改用点击恢复焦点：({}, {})，窗口 ({}×{})，相对 {}% × {}%",
+        spot.x,
+        spot.y,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        (spot.x - rect.left) * 100 / (rect.right - rect.left).max(1),
+        (spot.y - rect.top) * 100 / (rect.bottom - rect.top).max(1)
+    );
+    // 刚切回前台时，目标往往还没处理完激活，这一击只会被系统用来「激活窗口」，
+    // 不会送进页面——等于白点。先让激活落定再点。
+    std::thread::sleep(Duration::from_millis(150));
     unsafe {
         SetCursorPos(spot.x, spot.y);
         std::thread::sleep(Duration::from_millis(20));

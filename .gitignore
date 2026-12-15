@@ -5,3 +5,9 @@
 
 # 本地会话数据（工作笔记、临时产物）
 /.workbuddy
+
+# 构建辅助：备用 target 目录与临时文件（编译器 TEMP 可能被指到这里）
+/target2
+/.tmp
+/build*.log
+/probe*.log

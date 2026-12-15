@@ -7,6 +7,7 @@
 //! 图标暂用系统默认的 `IDI_APPLICATION`，M4 再换成自己的资源图标。
 
 use std::ptr;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::Shell::{
@@ -15,8 +16,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyMenu, GetCursorPos,
     GetSystemMetrics, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    WM_LBUTTONUP, WM_RBUTTONUP,
+    MF_STRING, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 /// 编译期嵌入的多尺寸图标，见 `examples/gen_icon.rs`。
@@ -24,6 +25,28 @@ const ICON_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
 
 /// 托盘回调消息。`WM_APP + 1`，避开系统消息区间。
 pub const TRAY_MSG: u32 = 0x8000 + 1;
+
+/// 请监听线程重建托盘图标（`WM_APP + 3`）。
+///
+/// 用途：图标因为资源管理器重启等原因消失、但进程还活着时，再双击一次 exe，
+/// 第二个实例会往老实例的这个窗口投递这条消息，图标就回来了——不必杀进程。
+pub const WM_REFRESH_TRAY: u32 = 0x8000 + 3;
+
+/// 资源管理器重启时系统广播的消息 id。
+///
+/// 资源管理器重启（崩溃、系统更新、手动重启）会**清空整个托盘**，然后广播这条
+/// 消息。收不到它、或者收到不重新注册，图标就永久消失，直到程序重启——这正是
+/// 「程序还在跑，但托盘里什么都没有」的成因。
+///
+/// 消息 id 由系统在运行时分配，所以要 `RegisterWindowMessageW` 现取，不能写死。
+/// 同名重复注册返回同一个 id，缓存一份省掉每次消息都查表的开销。
+pub fn taskbar_created() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    *MSG.get_or_init(|| {
+        let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
 
 const TRAY_UID: u32 = 1;
 const MENU_TOGGLE: usize = 1;
@@ -117,6 +140,16 @@ fn load_icon() -> isize {
     unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) as isize }
 }
 
+/// 托盘图标句柄，首次用到时创建、之后复用。
+///
+/// 缓存而不是每次重建：`CreateIconFromResourceEx` 创建的 `HICON` 需要
+/// `DestroyIcon` 释放，而重建托盘图标（资源管理器重启、用户手动刷新）是低频但
+/// 可能多次发生的事，每来一次就泄漏一个图标对象不划算。
+fn icon() -> isize {
+    static ICON: OnceLock<isize> = OnceLock::new();
+    *ICON.get_or_init(load_icon)
+}
+
 pub fn add(hwnd: HWND) -> bool {
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -124,7 +157,7 @@ pub fn add(hwnd: HWND) -> bool {
     nid.uID = TRAY_UID;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = TRAY_MSG;
-    nid.hIcon = load_icon() as *mut _;
+    nid.hIcon = icon() as *mut _;
 
     // 版本号放进悬停提示：想看版本时不必先点开菜单。
     let tip: Vec<u16> = format!("R-Paste 剪贴板历史 v{VERSION}\0")
@@ -134,6 +167,19 @@ pub fn add(hwnd: HWND) -> bool {
     nid.szTip[..n].copy_from_slice(&tip[..n]);
 
     unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 }
+}
+
+/// 重新注册托盘图标。
+///
+/// 两种场景：资源管理器重启后图标记录被清空（`NIM_ADD` 直接成功），
+/// 以及图标其实还在、只是想刷一下（同 `uID` 已存在时 `NIM_ADD` 会失败）。
+/// 后者先删再加，否则无论调多少次都不会有任何变化。
+pub fn refresh(hwnd: HWND) -> bool {
+    if add(hwnd) {
+        return true;
+    }
+    remove(hwnd);
+    add(hwnd)
 }
 
 pub fn remove(hwnd: HWND) {
@@ -168,7 +214,9 @@ fn show_menu(hwnd: HWND) -> TrayAction {
         let autostart: Vec<u16> = "开机自启\0".encode_utf16().collect();
         // 版本直接写进菜单项：用户第一眼想看的就是「我装的是哪个版本」，
         // 不该还得再点一层。
-        let about: Vec<u16> = format!("关于 R-Paste v{VERSION}…\0").encode_utf16().collect();
+        let about: Vec<u16> = format!("关于 R-Paste v{VERSION}…\0")
+            .encode_utf16()
+            .collect();
         let quit: Vec<u16> = "退出\0".encode_utf16().collect();
 
         AppendMenuW(menu, MF_STRING, MENU_TOGGLE, toggle.as_ptr());

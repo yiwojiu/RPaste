@@ -934,8 +934,11 @@ impl App {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(theme::DIM_ALPHA));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    egui::Color32::from_black_alpha(theme::DIM_ALPHA),
+                );
                 if resp.clicked() {
                     clicked_pos = resp.interact_pointer_pos();
                 }
@@ -958,10 +961,13 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .frame(
                 egui::Frame::new()
-                    .fill(visuals.window_fill)
-                    .stroke(visuals.window_stroke)
+                    .fill(theme::card_fill(visuals.dark_mode))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        theme::card_stroke(visuals.dark_mode),
+                    ))
                     .corner_radius(theme::RADIUS_LG)
-                    .inner_margin(egui::Margin::same(14)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
                 ui.set_width(290.0);
@@ -978,7 +984,7 @@ impl App {
                         ui.label(
                             egui::RichText::new("请按下组合键…")
                                 .size(theme::FONT_BODY)
-                                .color(theme::ACCENT),
+                                .color(theme::accent_text(visuals.dark_mode)),
                         );
                     } else {
                         keycap_sized(ui, &self.hotkey.label(), theme::FONT_BODY, 24.0);
@@ -987,7 +993,7 @@ impl App {
                             ui,
                             egui::Id::new("hotkey-edit"),
                             "修改",
-                            theme::ACCENT,
+                            theme::accent_text(visuals.dark_mode),
                             false,
                         )
                         .clicked()
@@ -1000,7 +1006,7 @@ impl App {
                                     ui,
                                     egui::Id::new("hotkey-reset"),
                                     "恢复默认",
-                                    theme::ACCENT,
+                                    theme::accent_text(visuals.dark_mode),
                                     false,
                                 )
                                 .clicked()
@@ -1042,7 +1048,7 @@ impl App {
                             ui,
                             egui::Id::new("size-reset"),
                             "恢复默认尺寸",
-                            theme::ACCENT,
+                            theme::accent_text(visuals.dark_mode),
                             false,
                         )
                         .clicked()
@@ -1069,7 +1075,7 @@ impl App {
                             ui,
                             egui::Id::new(("limit", value)),
                             &thousands(value),
-                            theme::ACCENT,
+                            theme::accent_text(visuals.dark_mode),
                             selected,
                         )
                         .clicked()
@@ -1094,7 +1100,11 @@ impl App {
                     ui.label(
                         egui::RichText::new(note)
                             .size(theme::FONT_SM)
-                            .color(if *ok { theme::ACCENT } else { theme::DANGER }),
+                            .color(if *ok {
+                                theme::accent_text(visuals.dark_mode)
+                            } else {
+                                theme::DANGER
+                            }),
                     );
                 }
 
@@ -1104,8 +1114,14 @@ impl App {
                 ui.horizontal(|ui| {
                     // 左边「关于」、右边「完成」：关于不是主操作，但放在设置里
                     // 是唯一不离开键盘就能查到版本的路径（Ctrl+K 之后）。
-                    if ghost_button(ui, egui::Id::new("settings-about"), "关于", theme::ACCENT, false)
-                        .clicked()
+                    if ghost_button(
+                        ui,
+                        egui::Id::new("settings-about"),
+                        "关于",
+                        theme::accent_text(visuals.dark_mode),
+                        false,
+                    )
+                    .clicked()
                     {
                         open_about = true;
                     }
@@ -1114,7 +1130,7 @@ impl App {
                             ui,
                             egui::Id::new("settings-done"),
                             "完成",
-                            theme::ACCENT,
+                            theme::accent_text(visuals.dark_mode),
                             false,
                         )
                         .clicked()
@@ -1193,8 +1209,11 @@ impl App {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(theme::DIM_ALPHA));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    egui::Color32::from_black_alpha(theme::DIM_ALPHA),
+                );
                 if resp.clicked() {
                     clicked_pos = resp.interact_pointer_pos();
                 }
@@ -1216,10 +1235,13 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .frame(
                 egui::Frame::new()
-                    .fill(visuals.window_fill)
-                    .stroke(visuals.window_stroke)
+                    .fill(theme::card_fill(visuals.dark_mode))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        theme::card_stroke(visuals.dark_mode),
+                    ))
                     .corner_radius(theme::RADIUS_LG)
-                    .inner_margin(egui::Margin::same(14)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
                 ui.set_width(290.0);
@@ -1236,7 +1258,7 @@ impl App {
                     ui.label(
                         egui::RichText::new(format!("v{}", win::tray::VERSION))
                             .size(theme::FONT_BODY)
-                            .color(theme::ACCENT)
+                            .color(theme::accent_text(visuals.dark_mode))
                             .monospace(),
                     );
                 });
@@ -1250,7 +1272,7 @@ impl App {
                 // ---- 数据目录
                 section_label(ui, "数据目录");
                 ui.add_space(theme::GAP_SM);
-                if link_label(ui, &data_dir_text, theme::ACCENT).clicked() {
+                if link_label(ui, &data_dir_text, theme::accent_text(visuals.dark_mode)).clicked() {
                     open_dir = true;
                 }
                 ui.add_space(theme::GAP_XS);
@@ -1261,7 +1283,7 @@ impl App {
                 section_label(ui, "项目主页");
                 ui.add_space(theme::GAP_SM);
                 let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://");
-                if link_label(ui, repo, theme::ACCENT).clicked() {
+                if link_label(ui, repo, theme::accent_text(visuals.dark_mode)).clicked() {
                     open_repo = true;
                 }
                 ui.add_space(theme::GAP_XS);
@@ -1274,7 +1296,7 @@ impl App {
                             ui,
                             egui::Id::new("about-done"),
                             "关闭",
-                            theme::ACCENT,
+                            theme::accent_text(visuals.dark_mode),
                             false,
                         )
                         .clicked()
@@ -1426,18 +1448,51 @@ impl App {
         // 好处是顶栏只有一行，且宽度不用手算：`TextEdit` 的右内边距就是给
         // 它挖的坑，输入框照旧 `INFINITY` 填满整行。
         const CLEAR_W: i8 = 20;
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .id(egui::Id::new("search"))
-                .hint_text("搜索历史…（空格分词，wj = 文件）")
-                .margin(egui::Margin {
-                    left: 4,
-                    right: if show_clear { CLEAR_W + 2 } else { 4 },
-                    top: 2,
-                    bottom: 2,
-                })
-                .desired_width(f32::INFINITY),
-        );
+        let dark = ui.visuals().dark_mode;
+
+        // 搜索栏：和列表卡片同一套表面语言（底色 + 一像素描边 + 同档圆角）。
+        // 它是这个窗口唯一的高权重控件——打开窗口第一眼就该落在它身上，
+        // 而不是和列表文字平躺在床上。
+        let bar = egui::Frame::new()
+            .fill(theme::search_fill(dark))
+            .stroke(egui::Stroke::new(1.0, theme::search_stroke(dark)))
+            .corner_radius(theme::RADIUS_MD)
+            .inner_margin(egui::Margin {
+                left: 32, // 给放大镜让位
+                right: 2,
+                top: 5,
+                bottom: 5,
+            })
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .id(egui::Id::new("search"))
+                        .frame(false)
+                        .hint_text("搜索历史…")
+                        .margin(egui::Margin {
+                            left: 0,
+                            right: if show_clear { CLEAR_W + 2 } else { 0 },
+                            top: 3,
+                            bottom: 3,
+                        })
+                        .desired_width(f32::INFINITY),
+                )
+                .on_hover_text("空格分词；wj = 文件、tp = 文本、img = 图片")
+            });
+        let edit = bar.inner;
+
+        // 放大镜：圆环 + 斜柄，画在左内边距里，不占布局宽度。
+        {
+            let c = egui::pos2(
+                bar.response.rect.left() + 15.0,
+                bar.response.rect.center().y,
+            );
+            let stroke = egui::Stroke::new(1.5, ui.visuals().weak_text_color());
+            ui.painter()
+                .circle_stroke(c - egui::vec2(0.6, 0.6), 4.2, stroke);
+            ui.painter()
+                .line_segment([c + egui::vec2(2.6, 2.6), c + egui::vec2(6.0, 6.0)], stroke);
+        }
 
         // 搜索框为空时没有东西可清，按钮和它占的位置一起省掉。
         if show_clear {
@@ -1491,12 +1546,12 @@ impl App {
 
         // 类型筛选 chip。计数直接标在标签上——「图片 3」比只看「图片」信息量大，
         // 也让用户一眼知道切过去是不是空的。
-        ui.add_space(theme::GAP_SM);
+        ui.add_space(theme::GAP_MD);
         let counts = self.counts;
         let mut picked = None;
         let mut open_settings = false;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_SM;
+            ui.spacing_mut().item_spacing.x = theme::GAP_MD;
             if let Some(f) = filter_chips(ui, self.filter, counts) {
                 picked = Some(f);
             }
@@ -1506,12 +1561,14 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // 计数多到把 chip 排到行尾时，宁可先不显示按钮，也不要压住 chip。
                 if ui.available_width() > 60.0
-                    && ghost_button(
+                    && ghost_button_sized(
                         ui,
                         egui::Id::new("header-settings"),
                         "设置",
-                        theme::ACCENT,
+                        theme::accent_text(dark),
                         false,
+                        theme::FONT_CHIP,
+                        27.0,
                     )
                     .clicked()
                 {
@@ -1528,7 +1585,9 @@ impl App {
         if let Some(f) = picked {
             self.set_filter(f);
         }
-        ui.separator();
+        // 这里原有一条贯穿整窗的分隔线。卡片自带边界之后它就是重复的硬边，
+        // 去掉后顶部工具区和列表靠留白 + 卡片描边自然分层。
+        ui.add_space(theme::GAP_XS);
     }
 
     fn ui_list(&mut self, ui: &mut egui::Ui) {
@@ -1558,216 +1617,207 @@ impl App {
             area = area.vertical_scroll_offset(0.0);
         }
         area.show(ui, |ui| {
-                if entries.is_empty() {
-                    ui.centered_and_justified(|ui| {
-                        let hint = if searching {
-                            "没有匹配的记录"
-                        } else if self.filter == KindFilter::All {
-                            "还没有剪贴板历史，复制点东西试试。"
-                        } else {
-                            "这个类型还没有记录"
-                        };
-                        ui.label(hint);
-                    });
-                    return;
-                }
-
-                for entry in &entries {
-                    let created = fmt_time(entry.created_at);
-                    let is_selected = self.selected == Some(entry.id);
-
-                    // hover 底色：目标值是上一帧的 hover 状态，插值由 egui 推进
-                    // （它会在动画期间自动 request_repaint）。
-                    let hover_prev = !locked && self.hover_row == Some(entry.id);
-                    let hover_t = ui.ctx().animate_bool_with_time(
-                        egui::Id::new(("row-hover", entry.id)),
-                        hover_prev,
-                        theme::ANIM_FAST,
-                    );
-                    let missing = self.missing_paths.get(&entry.id).copied().unwrap_or(0);
-
-                    // 这一行是否落在可视区。缩略图排队靠它：解码很贵，
-                    // 200 条历史一次性灌满解码队列会让翻页全在等它。
-                    let probe = egui::Rect::from_min_size(
-                        ui.cursor().min,
-                        egui::vec2(ui.available_width(), THUMB_H),
-                    );
-                    let visible = ui.is_rect_visible(probe);
-
-                    // 搜索时优先显示命中上下文：长文本只画开头的话，
-                    // 命中的词常常在 5000 字之后，看到的是一条完全不含
-                    // 搜索词的内容——直觉就是「搜索没生效」。
-                    let shown_src = self
-                        .snippets
-                        .get(&entry.id)
-                        .map(String::as_str)
-                        .unwrap_or(entry.preview.as_str());
-                    let shown = truncate_chars(shown_src, PREVIEW_SHOW_CHARS);
-                    let ranges = if term_refs.is_empty() {
-                        Vec::new()
+            if entries.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    let hint = if searching {
+                        "没有匹配的记录"
+                    } else if self.filter == KindFilter::All {
+                        "还没有剪贴板历史，复制点东西试试。"
                     } else {
-                        match_ranges(&shown, &term_refs)
+                        "这个类型还没有记录"
                     };
+                    ui.label(hint);
+                });
+                return;
+            }
 
-                    // 图片条目：缩略图还没解好就先画占位块。
-                    //
-                    // 只有真正落在可视区里的行才排队解码——否则一打开列表，
-                    // 200 条历史里的图片会一次性灌满解码队列，翻页全在等它。
-                    let thumb = if entry.kind == Kind::Image && visible {
-                        self.thumbs
-                            .get(ui.ctx(), &self.read, entry.id, entry.byte_len)
-                    } else {
-                        None
-                    };
+            for entry in &entries {
+                let created = fmt_time(entry.created_at);
+                let is_selected = self.selected == Some(entry.id);
 
-                    // 半透明高亮：深浅主题都透出底色，不会把文字盖住。
-                    let sel = ui.visuals().selection.bg_fill;
-                    let bg = if is_selected {
-                        Some(theme::wash(sel, 58))
-                    } else if hover_t > 0.01 {
-                        // hover 底比选中更淡，而且用文字色而非选中色：
-                        // 选中是「这是当前项」，hover 只是「鼠标在这」，
-                        // 两者可能同时出现，必须一眼分得清主次。
-                        Some(theme::wash(
-                            ui.visuals().text_color(),
-                            (14.0 * hover_t).round() as u8,
-                        ))
-                    } else {
-                        None
-                    };
+                // hover 底色：目标值是上一帧的 hover 状态，插值由 egui 推进
+                // （它会在动画期间自动 request_repaint）。
+                let hover_prev = !locked && self.hover_row == Some(entry.id);
+                let hover_t = ui.ctx().animate_bool_with_time(
+                    egui::Id::new(("row-hover", entry.id)),
+                    hover_prev,
+                    theme::ANIM_FAST,
+                );
+                let missing = self.missing_paths.get(&entry.id).copied().unwrap_or(0);
 
-                    let mut frame = egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: theme::CARD_PAD_X,
-                            right: theme::CARD_PAD_X,
-                            top: theme::CARD_PAD_Y,
-                            bottom: theme::CARD_PAD_Y,
-                        })
-                        .corner_radius(theme::RADIUS_MD);
-                    if let Some(bg) = bg {
-                        frame = frame.fill(bg);
-                    }
+                // 这一行是否落在可视区。缩略图排队靠它：解码很贵，
+                // 200 条历史一次性灌满解码队列会让翻页全在等它。
+                let probe = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), THUMB_H),
+                );
+                let visible = ui.is_rect_visible(probe);
 
-                    // 卡片正文：元数据行 + 预览行。图片条目多一个左侧缩略图，
-                    // 正文逻辑完全共用，不复制一份。
-                    let body = |ui: &mut egui::Ui| {
-                        ui.horizontal(|ui| {
-                            if entry.pinned {
-                                ui.label(egui::RichText::new("★").color(theme::PIN).size(12.0));
-                            }
-                            kind_chip(ui, entry.kind);
-                            if missing > 0 {
-                                ui.label(
-                                    egui::RichText::new(format!("源文件已失效 ({missing})"))
-                                        .color(theme::DANGER)
-                                        .small(),
-                                );
-                            }
-                            // 文本类显示字节数没有信息量，只在图片 / 文件类给体积。
-                            if !matches!(entry.kind, Kind::Text | Kind::RichText) {
-                                ui.label(
-                                    egui::RichText::new(human_size(entry.byte_len))
-                                        .weak()
-                                        .small(),
-                                );
-                            }
-                            if entry.hit_count > 0 {
-                                ui.label(
-                                    egui::RichText::new(format!("×{}", entry.hit_count))
-                                        .weak()
-                                        .small(),
-                                );
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    // 来源和时间拼成一个 label，而不是两个。
-                                    // 右对齐布局里每多一个元素就多一份 item_spacing，
-                                    // 420px 宽的卡片上这 5px 得省。
-                                    let meta = if entry.app.is_empty() {
-                                        // 老库里的条目没有来源，直接不显示，
-                                        // 不拿「未知」占位——那只是噪音。
-                                        created
-                                    } else {
-                                        format!("{} · {}", truncate_chars(&entry.app, 12), created)
-                                    };
-                                    ui.label(egui::RichText::new(meta).weak().small());
-                                },
-                            );
-                        });
-                        ui.label(preview_job(ui, &shown, &ranges, missing > 0));
-                    };
+                // 搜索时优先显示命中上下文：长文本只画开头的话，
+                // 命中的词常常在 5000 字之后，看到的是一条完全不含
+                // 搜索词的内容——直觉就是「搜索没生效」。
+                let shown_src = self
+                    .snippets
+                    .get(&entry.id)
+                    .map(String::as_str)
+                    .unwrap_or(entry.preview.as_str());
+                let shown = truncate_chars(shown_src, PREVIEW_SHOW_CHARS);
+                let ranges = if term_refs.is_empty() {
+                    Vec::new()
+                } else {
+                    match_ranges(&shown, &term_refs)
+                };
 
-                    let resp = frame
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if entry.kind == Kind::Image {
-                                ui.horizontal(|ui| {
-                                    match &thumb {
-                                        Some(t) => thumb_image(ui, t),
-                                        None => thumb_placeholder(ui),
-                                    }
-                                    ui.add_space(theme::GAP_MD);
-                                    let width = ui.available_width();
-                                    ui.vertical(|ui| {
-                                        ui.set_width(width);
-                                        body(ui);
-                                    });
-                                });
-                            } else {
-                                body(ui);
-                            }
-                        })
-                        .response
-                        .interact(egui::Sense::click());
+                // 图片条目：缩略图还没解好就先画占位块。
+                //
+                // 只有真正落在可视区里的行才排队解码——否则一打开列表，
+                // 200 条历史里的图片会一次性灌满解码队列，翻页全在等它。
+                let thumb = if entry.kind == Kind::Image && visible {
+                    self.thumbs
+                        .get(ui.ctx(), &self.read, entry.id, entry.byte_len)
+                } else {
+                    None
+                };
 
-                    if !locked {
-                        if resp.double_clicked() {
-                            self.on_activate(entry);
-                        } else if resp.clicked() {
-                            self.on_single_click(entry);
+                // 每一条都是一张独立的卡片：亮一档的底色 + 一像素描边。
+                // 之前是「无底色 + 行间一条分隔线」，整屏读下来像一张
+                // 连续的文本清单，条目之间没有边界感。
+                let dark = ui.visuals().dark_mode;
+                let (fill, stroke) = if is_selected {
+                    (
+                        theme::selected_fill(dark),
+                        egui::Stroke::new(1.0, theme::selected_stroke(dark)),
+                    )
+                } else if hover_t > 0.01 {
+                    (
+                        theme::card_hover_fill(dark, hover_t),
+                        egui::Stroke::new(1.0, theme::card_stroke(dark)),
+                    )
+                } else {
+                    (
+                        theme::card_fill(dark),
+                        egui::Stroke::new(1.0, theme::card_stroke(dark)),
+                    )
+                };
+
+                let frame = egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: theme::CARD_PAD_X,
+                        right: theme::CARD_PAD_X,
+                        top: theme::CARD_PAD_Y,
+                        bottom: theme::CARD_PAD_Y,
+                    })
+                    .corner_radius(theme::RADIUS_MD)
+                    .fill(fill)
+                    .stroke(stroke);
+
+                // 卡片正文：元数据行 + 预览行。图片条目多一个左侧缩略图，
+                // 正文逻辑完全共用，不复制一份。
+                let body = |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        if entry.pinned {
+                            ui.label(egui::RichText::new("★").color(theme::PIN).size(12.0));
                         }
-                    }
+                        kind_chip(ui, entry.kind);
+                        if missing > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("源文件已失效 ({missing})"))
+                                    .color(theme::DANGER)
+                                    .small(),
+                            );
+                        }
+                        // 文本类显示字节数没有信息量，只在图片 / 文件类给体积。
+                        if !matches!(entry.kind, Kind::Text | Kind::RichText) {
+                            ui.label(
+                                egui::RichText::new(human_size(entry.byte_len))
+                                    .weak()
+                                    .small(),
+                            );
+                        }
+                        if entry.hit_count > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("×{}", entry.hit_count))
+                                    .weak()
+                                    .small(),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // 来源和时间拼成一个 label，而不是两个。
+                            // 右对齐布局里每多一个元素就多一份 item_spacing，
+                            // 420px 宽的卡片上这 5px 得省。
+                            let meta = if entry.app.is_empty() {
+                                // 老库里的条目没有来源，直接不显示，
+                                // 不拿「未知」占位——那只是噪音。
+                                created
+                            } else {
+                                format!("{} · {}", truncate_chars(&entry.app, 12), created)
+                            };
+                            ui.label(egui::RichText::new(meta).weak().small());
+                        });
+                    });
+                    ui.label(preview_job(ui, &shown, &ranges, missing > 0));
+                };
 
-                    // 键盘移动选中项时把它带到视野中间。
-                    //
-                    // 必须显式传 `ScrollAnimation::none()`：默认的平滑滚动要靠
-                    // 连续重绘推进动画，而这个窗口空闲时根本不重绘（省 CPU），
-                    // 动画会卡在第一帧，表现得像「scroll_to 完全没生效」。
-                    if scroll_to_selected && is_selected {
-                        ui.scroll_to_rect_animation(
-                            resp.rect,
-                            Some(egui::Align::Center),
-                            egui::style::ScrollAnimation::none(),
-                        );
-                    }
+                let resp = frame
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if entry.kind == Kind::Image {
+                            ui.horizontal(|ui| {
+                                match &thumb {
+                                    Some(t) => thumb_image(ui, t),
+                                    None => thumb_placeholder(ui),
+                                }
+                                ui.add_space(theme::GAP_MD);
+                                let width = ui.available_width();
+                                ui.vertical(|ui| {
+                                    ui.set_width(width);
+                                    body(ui);
+                                });
+                            });
+                        } else {
+                            body(ui);
+                        }
+                    })
+                    .response
+                    .interact(egui::Sense::click());
 
-                    if resp.hovered() && !locked {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
-                        next_hover = Some(entry.id);
+                if !locked {
+                    if resp.double_clicked() {
+                        self.on_activate(entry);
+                    } else if resp.clicked() {
+                        self.on_single_click(entry);
                     }
-
-                    // 选中项左侧一条强调竖条：浅色主题下光靠底色几乎看不出来。
-                    if is_selected {
-                        let bar = egui::Rect::from_min_size(
-                            resp.rect.left_top() + egui::vec2(2.0, 4.0),
-                            egui::vec2(3.0, (resp.rect.height() - 8.0).max(0.0)),
-                        );
-                        ui.painter().rect_filled(bar, 1.5, sel);
-                    } else {
-                        // 卡片之间一条极淡的分隔线，替代原来散乱的空白。
-                        let y = resp.rect.bottom() + 2.0;
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(resp.rect.left() + 8.0, y),
-                                egui::pos2(resp.rect.right() - 8.0, y),
-                            ],
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
-                    }
-                    ui.add_space(theme::GAP_SM);
                 }
-            });
+
+                // 键盘移动选中项时把它带到视野中间。
+                //
+                // 必须显式传 `ScrollAnimation::none()`：默认的平滑滚动要靠
+                // 连续重绘推进动画，而这个窗口空闲时根本不重绘（省 CPU），
+                // 动画会卡在第一帧，表现得像「scroll_to 完全没生效」。
+                if scroll_to_selected && is_selected {
+                    ui.scroll_to_rect_animation(
+                        resp.rect,
+                        Some(egui::Align::Center),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
+
+                if resp.hovered() && !locked {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    next_hover = Some(entry.id);
+                }
+
+                // 选中项左侧一条强调竖条：浅色主题下光靠底色几乎看不出来。
+                if is_selected {
+                    let bar = egui::Rect::from_min_size(
+                        resp.rect.left_top() + egui::vec2(0.5, 8.0),
+                        egui::vec2(3.0, (resp.rect.height() - 16.0).max(0.0)),
+                    );
+                    ui.painter().rect_filled(bar, 1.5, theme::ACCENT);
+                }
+                ui.add_space(theme::GAP_SM);
+            }
+        });
 
         self.hover_row = next_hover;
 
@@ -1955,9 +2005,10 @@ impl App {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
 
+                let dark = ui.visuals().dark_mode;
                 egui::Frame::new()
-                    .fill(ui.visuals().window_fill)
-                    .stroke(ui.visuals().window_stroke)
+                    .fill(theme::card_fill(dark))
+                    .stroke(egui::Stroke::new(1.0, theme::card_stroke(dark)))
                     .corner_radius(theme::RADIUS_LG)
                     .inner_margin(10.0)
                     .show(&mut child, |ui| {
@@ -2279,15 +2330,15 @@ fn drain_keys(ctx: &egui::Context, key: egui::Key) -> usize {
 /// 顶部那一排类型筛选 chip。返回用户点中的档位（没有点击则 `None`）。
 fn filter_chips(ui: &mut egui::Ui, current: KindFilter, counts: Counts) -> Option<KindFilter> {
     let items = [
-        ("全部", KindFilter::All, counts.all, theme::KIND_ALL),
-        ("文本", KindFilter::Text, counts.text, theme::KIND_TEXT),
-        ("图片", KindFilter::Image, counts.image, theme::KIND_IMAGE),
-        ("文件", KindFilter::Files, counts.files, theme::KIND_FILES),
+        ("全部", KindFilter::All, counts.all),
+        ("文本", KindFilter::Text, counts.text),
+        ("图片", KindFilter::Image, counts.image),
+        ("文件", KindFilter::Files, counts.files),
     ];
 
     let mut picked = None;
-    for (label, filter, n, tint) in items {
-        if filter_chip(ui, label, n, current == filter, tint) {
+    for (label, filter, n) in items {
+        if filter_chip(ui, label, n, current == filter) {
             picked = Some(filter);
         }
     }
@@ -2295,14 +2346,11 @@ fn filter_chips(ui: &mut egui::Ui, current: KindFilter, counts: Counts) -> Optio
 }
 
 /// 单个筛选 chip。选中时用实色底 + 白字，一眼能看出当前在哪一档；
-/// 未选中只给一层极淡同色底，不抢列表的注意力。
-fn filter_chip(
-    ui: &mut egui::Ui,
-    label: &str,
-    n: usize,
-    active: bool,
-    tint: egui::Color32,
-) -> bool {
+/// 未选中是中性灰底 + 中性字色——**颜色只留给「选中」这一件事**。
+///
+/// 原来是四档各带一种色相（蓝/紫/绿/橙）。一屏里同时出现四种彩色药丸 +
+/// 主强调色，看上去像四个不同件的按钮，而不是同一组筛选项。
+fn filter_chip(ui: &mut egui::Ui, label: &str, n: usize, active: bool) -> bool {
     // 选中态切换做一次插值：chip 是最高频点击的控件，瞬间换色显得生硬。
     // `animate_bool_with_time` 对一直存在的 id 才有意义——chip 恰好符合。
     let anim = ui.ctx().animate_bool_with_time(
@@ -2311,27 +2359,18 @@ fn filter_chip(
         theme::ANIM_BASE,
     );
 
+    let dark = ui.visuals().dark_mode;
     let (idle_fill, idle_color) = if n == 0 {
         // 没内容的档位弱化，但仍可点——点了能看到「这个类型还没有记录」。
         (egui::Color32::TRANSPARENT, ui.visuals().weak_text_color())
     } else {
-        (theme::wash(tint, 24), tint)
+        (theme::chip_fill(dark), theme::chip_text(dark))
     };
     let fill = blend(idle_fill, theme::ACCENT, anim);
     let color = blend(idle_color, egui::Color32::WHITE, anim);
-    // 描边只在未选中时存在，跟着一起淡出，不然选中后会留一圈深色边。
-    let stroke = if n > 0 && anim < 0.99 {
-        egui::Stroke::new(
-            1.0,
-            blend(theme::wash(tint, 60), egui::Color32::TRANSPARENT, anim),
-        )
-    } else {
-        egui::Stroke::NONE
-    };
 
     let resp = egui::Frame::new()
         .fill(fill)
-        .stroke(stroke)
         .corner_radius(theme::RADIUS_PILL)
         .inner_margin(egui::Margin {
             left: theme::CHIP_PAD_X,
@@ -2342,7 +2381,7 @@ fn filter_chip(
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(format!("{label} {n}"))
-                    .small()
+                    .size(theme::FONT_CHIP)
                     .strong()
                     .color(color),
             );
@@ -2408,13 +2447,29 @@ fn ghost_button(
     accent: egui::Color32,
     solid: bool,
 ) -> egui::Response {
+    ghost_button_sized(ui, id, label, accent, solid, theme::FONT_FOOT, theme::KEY_H)
+}
+
+/// 同 `ghost_button`，但字号和高度可调。
+///
+/// 顶栏的「设置」要和筛选 chip 站进同一行，而 chip 已经提到 `FONT_CHIP`
+/// 那么高——再拿底栏那套 20px 的尺寸摆上去，同一行右端会矮一截。
+fn ghost_button_sized(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    accent: egui::Color32,
+    solid: bool,
+    font_size: f32,
+    height: f32,
+) -> egui::Response {
     // 先量字、再占位、最后按 hover 上色：按钮尺寸由文字决定，颜色却要等
     // 交互结果才知道。用 `PLACEHOLDER` 排版 + 绘制时覆盖颜色绕开这个顺序。
-    let font = egui::FontId::new(theme::FONT_FOOT, egui::FontFamily::Proportional);
+    let font = egui::FontId::new(font_size, egui::FontFamily::Proportional);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
-    let size = egui::vec2(galley.size().x.ceil() + 20.0, theme::KEY_H);
+    let size = egui::vec2(galley.size().x.ceil() + 20.0, height);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
 
     let hover = ui.ctx().animate_bool_with_time(
@@ -2531,7 +2586,7 @@ fn text_job(
         visuals.text_color()
     };
     let base = TextFormat {
-        font_id: egui::FontId::monospace(13.0),
+        font_id: egui::FontId::monospace(theme::FONT_MONO),
         color,
         ..Default::default()
     };
@@ -2625,19 +2680,16 @@ fn kind_chip(ui: &mut egui::Ui, kind: Kind) {
         Kind::Image => ("图片", theme::KIND_IMAGE),
         Kind::Files => ("文件", theme::KIND_FILES),
     };
-    let fill = theme::wash(tint, 26);
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(theme::RADIUS_SM)
-        .inner_margin(egui::Margin {
-            left: 6,
-            right: 6,
-            top: 1,
-            bottom: 1,
-        })
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).color(tint).strong().small());
-        });
+    // 类型识别压缩成一颗色点 + 中性文字：色相还在（一眼能分类型），
+    // 但整行不再挂一排彩色药丸——列表的主角是内容，不是标签。
+    let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+    ui.painter().circle_filled(dot.center(), 3.0, tint);
+    ui.add_space(1.0);
+    ui.label(
+        egui::RichText::new(label)
+            .color(theme::chip_text(ui.visuals().dark_mode))
+            .small(),
+    );
 }
 
 /// 人可读的体积。文本类不显示，只有图片 / 文件才用到。

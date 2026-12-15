@@ -22,9 +22,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     // GUI 子系统下 stderr 是无效句柄，返回 Err 时 Rust 打的那行错误用户看不到。
-    // 包一层把失败原因写进日志文件，双击启动失败时不至于毫无线索。
+    // 包一层把失败原因写进日志文件，再弹个框——双击启动失败时不能一点线索都没有。
     if let Err(e) = run() {
         rpaste::log_error!("启动失败: {e:#}");
+        rpaste::win::fatal_box(&format!(
+            "R-Paste 启动失败：\n\n{e:#}\n\n日志：%LOCALAPPDATA%\\RPaste\\rpaste.log"
+        ));
     }
 }
 
@@ -37,8 +40,11 @@ fn run() -> anyhow::Result<()> {
     // 单实例：已经有进程在跑就把它的窗口叫出来，自己退出。
     // 两个实例会各自监听剪贴板，把同一次复制记两遍。
     if !win::single::acquire() {
-        rpaste::log_info!("已有实例在运行，唤出它的窗口后退出");
+        rpaste::log_info!("已有实例在运行，唤出它的窗口并请求重建托盘图标");
         win::show_at_cursor();
+        // 用户双击 exe 常常是因为托盘里找不到图标：资源管理器重启会清空托盘，
+        // 老实例若错过了 `TaskbarCreated` 就再也不会自己补回来。顺手替它补一次。
+        win::listener::notify_refresh_tray();
         return Ok(());
     }
 
@@ -124,7 +130,8 @@ fn run() -> anyhow::Result<()> {
             ui::App::install_cjk_font(&cc.egui_ctx);
             rpaste::theme::install(&cc.egui_ctx);
             // 窗口此刻已经建好（`CreationContext` 在窗口之后回调），套上系统材质。
-            rpaste::win::apply_backdrop();
+            let dark = cc.egui_ctx.style().visuals.dark_mode;
+            rpaste::win::apply_backdrop(dark);
             let _ = ui::EGUI_CTX.set(cc.egui_ctx.clone());
             Ok(Box::new(ui::App::new(
                 &cc.egui_ctx,
