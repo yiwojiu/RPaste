@@ -723,6 +723,9 @@ impl App {
                 self.text_view = None;
             } else {
                 win::hide_main_window();
+                // 手动收起时焦点还在我们身上，不会出现「失焦」那一帧——
+                // 必须自己把 was_focused 清掉，否则下次唤出会被误判成刚失焦。
+                self.was_focused = false;
             }
             return;
         }
@@ -2205,6 +2208,12 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 隐藏窗口正常不会有 RedrawRequested，但万一有也不该重建整个列表。
         if !win::is_main_window_visible() {
+            // 窗口不在屏上时要把 was_focused 清零：自己按 Esc 收起、点 X、
+            // 或粘贴后由 worker 线程 hide 时，egui 收不到「失焦」那一帧，
+            // was_focused 会停在 true；下次唤出的第一帧 viewport().focused
+            // 往往还是旧的 false，tick_focus 会把它当成「刚失焦」又把刚弹出
+            // 的窗口藏起来——表现就是窗口闪一下没了，按第二次才出来。
+            self.was_focused = false;
             return;
         }
 
@@ -2252,6 +2261,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             win::hide_main_window();
+            self.was_focused = false;
         }
 
         // `show_separator_line(false)`：egui 的面板默认会在自己的边缘画一条

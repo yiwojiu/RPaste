@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
@@ -488,14 +488,20 @@ pub fn paste_to_previous() -> bool {
     // Chromium / Electron 系（Chrome、VS Code、WorkBuddy、飞书…）有独立的渲染
     // 子窗口，页面里的聚焦元素（插入符）挂在它的 `WM_SETFOCUS` 上。这类程序
     // **不能靠等**：`hwndFocus` 早早就是它自己或渲染子窗口了，可插入符还没
-    // 恢复，等到了也是白等。必须主动塞一次，让它收到那条消息。
+    // 恢复，等到了也是白等。必须主动塞一条消息进去。
+    //
+    // **只发消息，不动系统焦点**（不能 `SetFocus(渲染子窗口)`）：OS 焦点一旦
+    // 从顶层窗口挪到子窗口，系统输入法的输入上下文还留在顶层窗口上，两边就
+    // 脱节了——下一次打中文时候选窗找不到定位依据，会掉到屏幕左上角
+    // （WorkBuddy 实测）。PostMessage 走渲染子窗口自己的队列，渲染器收到后
+    // 自己把页面聚焦元素接回来，OS 焦点始终留在顶层窗口上。
     let render = render_child(target);
     let mut clicked = false;
     let focused = if let Some(render) = render {
-        if force_render_focus(target, render) {
+        if post_render_focus(render) {
             true
         } else {
-            // 线程附加不上，SetFocus 这条路彻底不通，改用点击。
+            // 极少见：连消息都投不进去（窗口已销毁等），退回点击原位置。
             clicked = click_previous_spot(target);
             clicked
         }
@@ -521,23 +527,16 @@ pub fn paste_to_previous() -> bool {
         FOCUS_SETTLE
     });
 
-    // 这一段是给双击路径兜底的：面板在我们窗口上，双击的鼠标抬起之后面板
-    // 已经消失，鼠标下面露出来的目标窗口会吃到一次点击——Chromium 收到点击
-    // 会把 `hwndFocus` 挪回顶层窗口，页面里的输入框随之失焦。等 settle 结束
-    // 再看一眼，被挪走就重新送一次焦点，送完立刻发键。
+    // 发键前再补一条 WM_SETFOCUS。
+    //
+    // 第一次发完到 settle 结束之间，双击路径下面板已经消失，鼠标下方露出来的
+    // 目标窗口会吃到一次点击，Chromium 处理点击时可能把页面焦点挪走。再送
+    // 一次把插入符按回来；**不等**就直接发键——两条消息同队列，渲染器会先
+    // 处理 WM_SETFOCUS 再处理按键（实测多等反而给对方时间把焦点收回去）。
+    // 重复投递没有副作用：页面已经聚焦时它什么都不做。
     if let Some(render) = render {
         if !clicked {
-            let cur = focused_window(target);
-            if cur != render {
-                crate::log_info!(
-                    "settle 期间焦点被挪到 {}，重新送往渲染子窗口",
-                    describe(cur)
-                );
-                // 送完**不等**就发键：`WM_SETFOCUS` 和按键走同一条队列，渲染器会
-                // 先处理前者；中间多留时间反而给对方把它抢回去的机会（现场就是
-                // 这么丢的）。
-                force_render_focus(target, render);
-            }
+            post_render_focus(render);
         }
     }
 
@@ -561,7 +560,7 @@ pub fn paste_to_previous() -> bool {
     }
 
     let ok = send_ctrl_v();
-    // 这条日志是排查「在某些程序里粘不上」的第一手材料：`ok=true` 说明按键
+    // 这行日志是排查「在某些程序里粘不上」的第一手材料：`ok=true` 说明按键
     // 确实投递出去了，那就是对方程序自己忽略了注入的按键，而不是我们没发。
     let path = if render.is_some() {
         "·渲染"
@@ -690,36 +689,14 @@ fn focused_window(target: HWND) -> HWND {
     info.hwndFocus
 }
 
-/// 主动把控件级焦点塞回 `focus`。
+/// 向渲染子窗口投一条 `WM_SETFOCUS`，让 Chromium 把页面里的聚焦元素接回来。
 ///
-/// `SetFocus` 只对**本线程**的窗口有效，所以得先挂到对方的输入队列上；
-/// 完事立刻摘掉，免得把我们两个线程的输入状态粘在一起。
-///
-/// 这一步是给「自己不恢复焦点」的程序兜底的：对正常程序焦点早就回来了，
-/// 根本走不到这里。
-/// 把焦点送进渲染子窗口。返回**线程是否真的附加上了**。
-///
-/// 现场日志证明这条链会整条失效：`AttachThreadInput` 直接返回失败
-/// （日志里 `attach=false`），此时 `SetFocus` 必然无效——不是"塞进去又被抢走"，
-/// 是从来没进去。所以这里如实返回 `false`，由调用方改走点击兜底。
-fn force_render_focus(target: HWND, render: HWND) -> bool {
-    let tid = unsafe { GetWindowThreadProcessId(target, ptr::null_mut()) };
-    if tid == 0 {
-        return false;
-    }
-    unsafe {
-        let my = GetCurrentThreadId();
-        let attached = tid != my && AttachThreadInput(my, tid, 1) != 0;
-        if attached {
-            SetFocus(render);
-            AttachThreadInput(my, tid, 0);
-            return true;
-        }
-        // 附加不上也补一条 WM_SETFOCUS：走消息队列不需要附加，有时候能救。
-        PostMessageW(render, WM_SETFOCUS, 0, 0);
-        crate::log_info!("线程附加失败（tid={tid}，错误码 {}）", GetLastError());
-        false
-    }
+/// **只投消息、不改系统焦点**：`SetFocus` 跨线程需要 `AttachThreadInput`，
+/// 而且 OS 焦点一旦从顶层窗口挪到渲染子窗口，系统输入法的输入上下文（挂在
+/// 顶层窗口上）就和实际的焦点窗口脱节了，中文候选窗会掉到屏幕左上角。
+/// 走消息队列不需要线程附加，渲染器在自己的线程里处理这条消息。
+fn post_render_focus(render: HWND) -> bool {
+    unsafe { PostMessageW(render, WM_SETFOCUS, 0, 0) != 0 }
 }
 
 /// 把光标移回唤出前的位置点一下，再移回原处。
@@ -784,6 +761,13 @@ fn click_previous_spot(target: HWND) -> bool {
     true
 }
 
+/// 主动把控件级焦点塞回 `focus`。
+///
+/// `SetFocus` 只对**本线程**的窗口有效，所以得先挂到对方的输入队列上；
+/// 完事立刻摘掉，免得把我们两个线程的输入状态粘在一起。
+///
+/// 这一步是给「自己不恢复焦点」的程序兜底的：对正常程序焦点早就回来了，
+/// 根本走不到这里。
 fn restore_focus(target: HWND, focus: HWND) -> bool {
     let tid = unsafe { GetWindowThreadProcessId(target, ptr::null_mut()) };
     if tid == 0 {

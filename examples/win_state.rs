@@ -99,10 +99,25 @@ fn main() {
                 .next()
                 .filter(|c| c.is_ascii_alphanumeric())
                 .map(|c| c.to_ascii_uppercase() as u16);
-            match (ascii, oem, k.parse::<u16>()) {
-                (Some(v), _, _) => v,
-                (None, Some(v), _) => v,
-                (None, None, Ok(n)) => n,
+            // 命名键：单独走一条路，否则 "27" 这种数字会被 ascii 分支当成字符 '2'。
+            let named = match k.to_ascii_lowercase().as_str() {
+                "esc" | "escape" => Some(0x1Bu16),
+                "enter" | "return" => Some(0x0Du16),
+                "tab" => Some(0x09u16),
+                "up" => Some(0x26u16),
+                "down" => Some(0x28u16),
+                "left" => Some(0x25u16),
+                "right" => Some(0x27u16),
+                "space" => Some(0x20u16),
+                "backspace" => Some(0x08u16),
+                "delete" | "del" => Some(0x2Eu16),
+                _ => None,
+            };
+            match (named, ascii, oem, k.parse::<u16>()) {
+                (Some(v), _, _, _) => v,
+                (None, Some(v), _, _) => v,
+                (None, None, Some(v), _) => v,
+                (None, None, None, Ok(n)) => n,
                 _ => 0x41,
             }
         };
